@@ -49,13 +49,14 @@
     }
   },
   "scripts": {
+    "prepare": "husky",
+    "commit": "commit",
+    "release": "semantic-release",
+    "build": "rollup --config",
+    "prepack": "npm run build",
     "type-check": "tsc --noEmit",
     "lint": "eslint",
     "lint:fix": "bun run lint --fix",
-    "prepare": "husky",
-    "commit": "commit",
-    "build": "rollup --config",
-    "prepack": "npm run build",
     "test": "bun test --coverage --coverage-reporter=lcov --coverage-dir=tests/__coverage__",
     "test:ci": "bun test"
   },
