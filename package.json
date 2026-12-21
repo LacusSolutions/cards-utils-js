@@ -49,7 +49,9 @@
     }
   },
   "scripts": {
-    "type-check": "tsc --noEmit"
+    "type-check": "tsc --noEmit",
+    "lint": "eslint",
+    "lint:fix": "bun run lint --fix"
   },
   "engines": {
     "node": ">=20.17.0",
