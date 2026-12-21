@@ -53,7 +53,9 @@
     "lint": "eslint",
     "lint:fix": "bun run lint --fix",
     "prepare": "husky",
-    "commit": "commit"
+    "commit": "commit",
+    "build": "rollup --config",
+    "prepack": "npm run build"
   },
   "engines": {
     "node": ">=20.17.0",
