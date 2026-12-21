@@ -51,7 +51,8 @@
   "scripts": {
     "type-check": "tsc --noEmit",
     "lint": "eslint",
-    "lint:fix": "bun run lint --fix"
+    "lint:fix": "bun run lint --fix",
+    "prepare": "husky"
   },
   "engines": {
     "node": ">=20.17.0",
