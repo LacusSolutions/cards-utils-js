@@ -1,0 +1,81 @@
+{
+  "name": "cards-utils",
+  "version": "0.1.0",
+  "description": "A utilities kit for dealing with cards operations.",
+  "license": "MIT",
+  "author": {
+    "name": "Julio L. Muller",
+    "email": "julio.muller@rdstation.com",
+    "url": "https://juliolmuller.com"
+  },
+  "keywords": [
+    "cards",
+    "playing-cards",
+    "deck",
+    "utility"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LacusSolutions/cards-utils-js.git"
+  },
+  "bugs": {
+    "url": "https://github.com/LacusSolutions/cards-utils-js/issues"
+  },
+  "homepage": "https://github.com/LacusSolutions/cards-utils-js#readme",
+  "files": [
+    "dist/**/*",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "provenance": true,
+    "access": "public",
+    "tag": "latest"
+  },
+  "sideEffects": false,
+  "types": "./dist/index.d.ts",
+  "module": "./dist/index.mjs",
+  "main": "./dist/index.cjs",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "engines": {
+    "node": ">=20.17.0",
+    "bun": ">=1.1.0"
+  },
+  "devDependencies": {
+    "@babel/preset-env": "^8.1.5",
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
+    "@commitlint/prompt-cli": "^21.3.0",
+    "@rollup/plugin-babel": "^7.2.1",
+    "@rollup/plugin-node-resolve": "^16.1.0",
+    "@rollup/plugin-terser": "~1.1.0",
+    "@rollup/plugin-typescript": "^12.4.0",
+    "@semantic-release/commit-analyzer": "^14.0.0",
+    "@semantic-release/github": "^13.0.2",
+    "@semantic-release/npm": "^14.0.1",
+    "@semantic-release/release-notes-generator": "^15.0.1",
+    "@types/bun": "^1.5.0",
+    "@types/node": "^26.6.12",
+    "conventional-changelog-conventionalcommits": "^9.3.1",
+    "eslint": "^10.17.0",
+    "eslint-config-any": "^3.0.0-beta.3",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.7.1",
+    "rollup": "^5.2.0",
+    "rollup-plugin-delete": "^3.0.2",
+    "rollup-plugin-dts": "^6.5.1",
+    "semantic-release": "^26.0.3",
+    "typescript": "~6.0.3"
+  }
+}
