@@ -330,6 +330,64 @@ describe('Deck', () => {
       expect(deck.toArray()).toEqual(cards);
     });
 
+    it('continues multi-recipient rollback when a recipient has getter throws', () => {
+      const cards = [card('hearts', 'A'), card('spades', 'K')];
+      const deck = new Deck({ cards });
+      const firstReceived: Array<Card<string, string>> = [];
+      const first = {
+        addMany: (hand: ReadonlyArray<Card<string, string>>): void => {
+          for (const item of hand) {
+            firstReceived.push(item);
+          }
+        },
+        canAddMany: (): boolean => true,
+        get has(): boolean {
+          throw new Error('presence getter failed');
+        },
+        remove: (item: Card<string, string>): void => {
+          const index = firstReceived.indexOf(item);
+
+          if (index !== -1) {
+            firstReceived.splice(index, 1);
+          }
+        },
+      } as unknown as CardReceiver<Card<string, string>>;
+      let secondRemoveCalls = 0;
+      const second: CardReceiver<Card<string, string>> = {
+        addMany: (): void => {
+          throw new Error('second failed');
+        },
+        canAddMany: (): boolean => true,
+        has: (): boolean => true,
+        remove: (): void => {
+          secondRemoveCalls += 1;
+        },
+      };
+
+      expect(() => deck.deal(1, [first, second])).toThrow('second failed');
+      expect(firstReceived).toEqual([]);
+      expect(secondRemoveCalls).toBe(1);
+      expect(deck.toArray()).toEqual(cards);
+    });
+
+    it('restores dealt cards when an undealt card is frozen in place', () => {
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+      const deck = new Deck({ cards: [first, second] });
+      const failing: CardReceiver<Card<string, string>> = {
+        addMany: (): void => {
+          throw new Error('recipient failure');
+        },
+        canAddMany: (): boolean => true,
+        remove: (): void => {},
+      };
+
+      Object.freeze(second);
+
+      expect(() => deck.deal(1, [failing])).toThrow('recipient failure');
+      expect(deck.toArray()).toEqual([first, second]);
+    });
+
     it('restores an owned deck without revalidation when recipient commit fails', () => {
       const owner = { name: 'table' };
       const cards = [card('hearts', 'A'), card('spades', 'K')];

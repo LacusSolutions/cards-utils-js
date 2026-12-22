@@ -842,6 +842,30 @@ describe('CardCollection', () => {
       expect(source.toArray()).toEqual([item]);
     });
 
+    it('attempts rollback removal and restores source when a target has getter throws', () => {
+      const source = new CardCollection();
+      const item = card('hearts', 'A');
+      const removed: Array<Card<string, string>> = [];
+      const target = {
+        addMany: (): void => {
+          throw new Error('rejected');
+        },
+        canAddMany: (): boolean => true,
+        get has(): boolean {
+          throw new Error('presence getter failed');
+        },
+        remove: (card: Card<string, string>): void => {
+          removed.push(card);
+        },
+      } as unknown as CardReceiver<Card<string, string>>;
+
+      source.add(item);
+
+      expect(() => source.transferTo(target, item)).toThrow('rejected');
+      expect(removed).toEqual([item]);
+      expect(source.toArray()).toEqual([item]);
+    });
+
     it('reclaims a transferred card moved into a third collection before rejecting', () => {
       const source = new CardCollection();
       const third = new CardCollection();

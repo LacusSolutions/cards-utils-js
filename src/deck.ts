@@ -932,12 +932,14 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       const card = cards[index];
       let present = true;
 
-      if (recipient.has !== undefined) {
-        try {
-          present = recipient.has(card);
-        } catch {
-          present = true;
+      try {
+        const has = recipient.has;
+
+        if (typeof has === 'function') {
+          present = has.call(recipient, card);
         }
+      } catch {
+        present = true;
       }
 
       if (!present) {

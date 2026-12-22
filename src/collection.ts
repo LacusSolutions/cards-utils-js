@@ -1350,12 +1350,14 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       const card = cards[index];
       let present = true;
 
-      if (receiver.has !== undefined) {
-        try {
-          present = receiver.has(card);
-        } catch {
-          present = true;
+      try {
+        const has = receiver.has;
+
+        if (typeof has === 'function') {
+          present = has.call(receiver, card);
         }
+      } catch {
+        present = true;
       }
 
       if (!present) {
@@ -1408,8 +1410,13 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         continue;
       }
 
-      setCardOwner(entry.card, entry.owner);
-      attachCardToCollection(entry.card, this);
+      if (!sameValueZero(entry.card.owner, entry.owner)) {
+        setCardOwner(entry.card, entry.owner);
+      }
+
+      if (getCardCollection(entry.card) !== (this as unknown as object)) {
+        attachCardToCollection(entry.card, this);
+      }
     }
 
     for (const card of this._cards) {
