@@ -38,7 +38,7 @@ Defensive behavior: `symbol`, `value`, and `attributes` are deep-cloned on input
 - `CardCollectionOptions<TCard, TOwner>`: `cards`, `owner`, `duplicatePolicy`, `areEquivalent`, `comparator`, `random`, `validator`.
 - `DuplicatePolicy<TCard>`: `'allow' | 'reject-id' | 'reject-equivalent' | ((existing, incoming) => boolean)`; default exported as `DEFAULT_DUPLICATE_POLICY = 'reject-id'`.
 - `CardComparator<TCard>`, `CardEquivalence<TCard>`, `CardValidator<TCard>`, `RandomSource`, `CardPredicate<TCard>`, `CardCallback<TCard>`.
-- `CardReceiver<TCard>`: reversible structural contract with `canAddMany(cards): boolean`, `addMany(cards): unknown`, `remove(card): unknown`, and optional `has?(card): boolean`. Receivers missing `remove` fail validation before any deck/source mutation. Rollback checks `has` when provided and skips absent cards; receivers without `has` must tolerate removal of absent cards (cleanup failures are ignored so source restoration can proceed).
+- `CardReceiver<TCard>`: reversible structural contract with `canAddMany(cards): boolean`, `addMany(cards): unknown`, `remove(card): unknown`, and optional `has?(card): boolean`. Receivers missing `remove` fail validation before any deck/source mutation. Rollback skips removal only when `has` successfully returns `false`; if `has` throws, presence is unknown and cleanup still attempts `remove`. Individual cleanup failures are ignored so source restoration can proceed. Receivers without `has` must tolerate removal of absent cards.
 - `CardGroup<TKey, TCard>`: `{ key, cards }`.
 - `CollectionCloneOptions`: `{ preserveId?: boolean; preserveOwner?: boolean }`.
 
@@ -85,7 +85,7 @@ The deck exposes the same collection getters and methods as `CardCollection` (de
 - `reset(): this` — clears and rebuilds from `factory` if present.
 - `clone(options?): Deck`, `toJSON()`, `static fromJSON(data, options?)`.
 
-Recipients are typed as the reversible `CardReceiver<TCard>` contract; both `CardCollection` and `Deck` satisfy it, including `has` and `remove`. Dealing validates rollback capability for every recipient, locks the deck against reentrant mutations throughout preflight and commit, preflights with `canAddMany`, then removes cards from the deck and commits additions; commit failures roll back accepted hands and restore deck cards, order, and ownership. Restoration re-insertion depends on the deck's admission rules still accepting the previous cards; a stateful validator rejecting previously accepted cards can prevent restoration (see ADR-015). `transferTo` similarly locks the source during destination preflight/commit and restores source state on failure.
+Recipients are typed as the reversible `CardReceiver<TCard>` contract; both `CardCollection` and `Deck` satisfy it, including `has` and `remove`. Dealing validates rollback capability for every recipient, locks the deck against reentrant mutations throughout preflight and commit, preflights with `canAddMany`, then removes cards from the deck and commits additions; commit failures roll back accepted hands and restore the saved deck cards, order, membership, and ownership directly from snapshot without rerunning admission rules. `transferTo` similarly locks the source during destination preflight/commit and restores source state directly on failure.
 
 ## Presets and Registry API
 
