@@ -255,6 +255,56 @@ describe('Deck', () => {
       expect(cards.every((item): boolean => item.owner === owner)).toBe(true);
     });
 
+    it('locks deck mutations during recipient preflight and commit', () => {
+      const cards = makeThree();
+      const deck = new Deck({ cards });
+      const recipient = new CardCollection();
+      const sneakyPreflight: CardReceiver<Card<string, string>> = {
+        addMany: (hand): unknown => recipient.addMany(hand),
+        canAddMany: (): boolean => {
+          deck.draw();
+
+          return true;
+        },
+        remove: (item): unknown => recipient.remove(item),
+      };
+
+      expect(() => deck.deal(1, [sneakyPreflight])).toThrow(Error);
+      expect(deck.toArray()).toEqual(cards);
+
+      const sneakyCommit: CardReceiver<Card<string, string>> = {
+        addMany: (hand): unknown => {
+          deck.draw();
+
+          return recipient.addMany(hand);
+        },
+        canAddMany: (): boolean => true,
+        remove: (item): unknown => recipient.remove(item),
+      };
+
+      expect(() => deck.deal(1, [sneakyCommit])).toThrow(Error);
+      expect(deck.toArray()).toEqual(cards);
+      expect(recipient.size).toBe(0);
+    });
+
+    it('skips rollback removal for absent cards when a receiver exposes has', () => {
+      const cards = makeThree();
+      const deck = new Deck({ cards });
+      const rejecting: CardReceiver<Card<string, string>> = {
+        addMany: (): void => {
+          throw new Error('rejected');
+        },
+        canAddMany: (): boolean => true,
+        has: (): boolean => false,
+        remove: (): void => {
+          throw new Error('absent removal');
+        },
+      };
+
+      expect(() => deck.deal(1, [rejecting])).toThrow('rejected');
+      expect(deck.toArray()).toEqual(cards);
+    });
+
     it('restores the deck and recipients when a recipient fails after ownership release', () => {
       const table = { name: 'table' };
       const first = card('hearts', 'A');

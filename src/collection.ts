@@ -136,7 +136,16 @@ export interface CardReceiver<TCard extends AnyCard = AnyCard> {
    */
   canAddMany(cards: readonly TCard[]): boolean;
   /**
-   * Removes a card during rollback of a failed operation.
+   * Checks whether a card is currently present, when supported by the receiver.
+   * Rollback uses this to avoid removing absent cards.
+   *
+   * @param card Card to test.
+   * @returns Whether the card is present.
+   */
+  has?(card: TCard): boolean;
+  /**
+   * Removes a card during rollback of a failed operation. Receivers without
+   * `has` must tolerate removing absent cards.
    *
    * @param card Card to remove.
    * @returns Any value.
@@ -1319,7 +1328,17 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    */
   private _rollbackReceiver(receiver: CardReceiver<TCard>, cards: readonly TCard[]): void {
     for (let index = cards.length - 1; index >= 0; index -= 1) {
-      receiver.remove(cards[index]);
+      const card = cards[index];
+
+      if (receiver.has !== undefined && !receiver.has(card)) {
+        continue;
+      }
+
+      try {
+        receiver.remove(card);
+      } catch {
+        continue;
+      }
     }
   }
 

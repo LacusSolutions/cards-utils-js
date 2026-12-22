@@ -55,6 +55,8 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
 
   private readonly _factory: (() => readonly TCard[]) | undefined;
 
+  private _locked: boolean;
+
   /**
    * Creates a deck.
    *
@@ -101,6 +103,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
 
     this._collection = new CardCollection<TCard, TOwner>(collectionOptions);
     this._factory = factory;
+    this._locked = false;
   }
 
   /**
@@ -328,6 +331,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This deck for chaining.
    */
   public add(card: TCard): this {
+    this._assertUnlocked('add');
     this._collection.add(card);
 
     return this;
@@ -340,6 +344,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This deck for chaining.
    */
   public addMany(cards: readonly TCard[]): this {
+    this._assertUnlocked('addMany');
     this._collection.addMany(cards);
 
     return this;
@@ -353,6 +358,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This deck for chaining.
    */
   public insert(index: number, card: TCard): this {
+    this._assertUnlocked('insert');
     this._collection.insert(index, card);
 
     return this;
@@ -366,6 +372,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This deck for chaining.
    */
   public insertMany(index: number, cards: readonly TCard[]): this {
+    this._assertUnlocked('insertMany');
     this._collection.insertMany(index, cards);
 
     return this;
@@ -378,6 +385,8 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns The removed card or `undefined` when absent.
    */
   public remove(card: TCard): TCard | undefined {
+    this._assertUnlocked('remove');
+
     return this._collection.remove(card);
   }
 
@@ -388,6 +397,8 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns The removed card or `undefined` when absent.
    */
   public removeById(id: string): TCard | undefined {
+    this._assertUnlocked('removeById');
+
     return this._collection.removeById(id);
   }
 
@@ -398,6 +409,8 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns The removed card.
    */
   public removeAt(index: number): TCard {
+    this._assertUnlocked('removeAt');
+
     return this._collection.removeAt(index);
   }
 
@@ -408,6 +421,8 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns Removed card instances in their original order.
    */
   public removeWhere(predicate: CardPredicate<TCard>): TCard[] {
+    this._assertUnlocked('removeWhere');
+
     return this._collection.removeWhere(predicate);
   }
 
@@ -418,6 +433,8 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns The discarded cards in the provided order.
    */
   public discard(cards: readonly TCard[] | TCard): TCard[] {
+    this._assertUnlocked('discard');
+
     return this._collection.discard(cards);
   }
 
@@ -427,6 +444,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This deck for chaining.
    */
   public clear(): this {
+    this._assertUnlocked('clear');
     this._collection.clear();
 
     return this;
@@ -439,6 +457,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This deck for chaining.
    */
   public assignOwner(owner: TOwner): this {
+    this._assertUnlocked('assignOwner');
     this._collection.assignOwner(owner);
 
     return this;
@@ -450,6 +469,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This deck for chaining.
    */
   public clearOwner(): this {
+    this._assertUnlocked('clearOwner');
     this._collection.clearOwner();
 
     return this;
@@ -462,6 +482,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This deck for chaining.
    */
   public shuffle(): this {
+    this._assertUnlocked('shuffle');
     this._collection.shuffle();
 
     return this;
@@ -474,6 +495,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This deck for chaining.
    */
   public sort(comparator?: CardComparator<TCard>): this {
+    this._assertUnlocked('sort');
     this._collection.sort(comparator);
 
     return this;
@@ -485,6 +507,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This deck for chaining.
    */
   public reverse(): this {
+    this._assertUnlocked('reverse');
     this._collection.reverse();
 
     return this;
@@ -497,6 +520,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This deck for chaining.
    */
   public cut(position: number): this {
+    this._assertUnlocked('cut');
     this._collection.cut(position);
 
     return this;
@@ -549,6 +573,8 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns The moved cards in the provided order.
    */
   public transferTo(target: CardReceiver<TCard>, cards: readonly TCard[] | TCard): TCard[] {
+    this._assertUnlocked('transferTo');
+
     return this._collection.transferTo(target, cards);
   }
 
@@ -583,6 +609,8 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns A card or array of cards depending on the overload.
    */
   public draw(count?: number): TCard | TCard[] {
+    this._assertUnlocked('draw');
+
     if (count === undefined) {
       if (this._collection.isEmpty) {
         throw new RangeError('cards-utils: cannot draw from an empty deck');
@@ -670,6 +698,8 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
     recipients: ReadonlyArray<CardReceiver<TCard>>,
     options: DealOptions = {},
   ): TCard[][] {
+    this._assertUnlocked('deal');
+
     if (!isInteger(countPerRecipient) || countPerRecipient < 0) {
       throw new RangeError('cards-utils: cards per recipient must be a non-negative integer');
     }
@@ -746,42 +776,48 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       }
     }
 
-    for (let index = 0; index < recipients.length; index += 1) {
-      if (!recipients[index].canAddMany(hands[index])) {
-        throw new Error(`cards-utils: recipient ${index} cannot accept the dealt cards`);
-      }
-    }
-
-    for (let index = 0; index < total; index += 1) {
-      this._collection.removeAt(0);
-    }
-
-    let completed = 0;
+    this._locked = true;
 
     try {
       for (let index = 0; index < recipients.length; index += 1) {
-        recipients[index].addMany(hands[index]);
-        completed += 1;
-      }
-    } catch (error) {
-      for (let index = 0; index <= completed && index < recipients.length; index += 1) {
-        this._rollbackRecipient(recipients[index], hands[index]);
+        if (!recipients[index].canAddMany(hands[index])) {
+          throw new Error(`cards-utils: recipient ${index} cannot accept the dealt cards`);
+        }
       }
 
-      for (let index = 0; index < dealtCards.length; index += 1) {
-        setCardOwner(dealtCards[index], dealtOwners[index]);
+      for (let index = 0; index < total; index += 1) {
+        this._collection.removeAt(0);
       }
 
-      this._collection.insertMany(0, dealtCards);
+      let completed = 0;
 
-      for (let index = 0; index < dealtCards.length; index += 1) {
-        setCardOwner(dealtCards[index], dealtOwners[index]);
+      try {
+        for (let index = 0; index < recipients.length; index += 1) {
+          recipients[index].addMany(hands[index]);
+          completed += 1;
+        }
+      } catch (error) {
+        for (let index = 0; index <= completed && index < recipients.length; index += 1) {
+          this._rollbackRecipient(recipients[index], hands[index]);
+        }
+
+        for (let index = 0; index < dealtCards.length; index += 1) {
+          setCardOwner(dealtCards[index], dealtOwners[index]);
+        }
+
+        this._collection.insertMany(0, dealtCards);
+
+        for (let index = 0; index < dealtCards.length; index += 1) {
+          setCardOwner(dealtCards[index], dealtOwners[index]);
+        }
+
+        throw error;
       }
 
-      throw error;
+      return hands;
+    } finally {
+      this._locked = false;
     }
-
-    return hands;
   }
 
   /**
@@ -806,6 +842,8 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This deck for chaining.
    */
   public reset(): this {
+    this._assertUnlocked('reset');
+
     if (this._factory === undefined) {
       this._collection.clear();
 
@@ -910,7 +948,28 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    */
   private _rollbackRecipient(recipient: CardReceiver<TCard>, cards: readonly TCard[]): void {
     for (let index = cards.length - 1; index >= 0; index -= 1) {
-      recipient.remove(cards[index]);
+      const card = cards[index];
+
+      if (recipient.has !== undefined && !recipient.has(card)) {
+        continue;
+      }
+
+      try {
+        recipient.remove(card);
+      } catch {
+        continue;
+      }
+    }
+  }
+
+  /**
+   * Rejects deck mutations while a deal transaction is in progress.
+   *
+   * @param operation Operation name for the error message.
+   */
+  private _assertUnlocked(operation: string): void {
+    if (this._locked) {
+      throw new Error(`cards-utils: deck is locked during deal commit (${operation})`);
     }
   }
 

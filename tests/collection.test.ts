@@ -795,6 +795,26 @@ describe('CardCollection', () => {
       expect(target.has(extra)).toBe(true);
     });
 
+    it('skips rollback removal for absent cards when a target exposes has', () => {
+      const source = new CardCollection();
+      const item = card('hearts', 'A');
+      const target: CardReceiver<Card<string, string>> = {
+        addMany: (): void => {
+          throw new Error('rejected');
+        },
+        canAddMany: (): boolean => true,
+        has: (): boolean => false,
+        remove: (): void => {
+          throw new Error('absent removal');
+        },
+      };
+
+      source.add(item);
+
+      expect(() => source.transferTo(target, item)).toThrow('rejected');
+      expect(source.toArray()).toEqual([item]);
+    });
+
     it('reclaims a transferred card moved into a third collection before rejecting', () => {
       const source = new CardCollection();
       const third = new CardCollection();
