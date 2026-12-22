@@ -753,33 +753,33 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       );
     }
 
-    const previousCards = this._collection.toArray();
-    const previousOwners = previousCards.map((card): { card: TCard; owner: unknown } => ({
-      card,
-      owner: card.owner,
-    }));
-    const dealtCards = previousCards.slice(0, total);
-    const hands: TCard[][] = recipients.map((): TCard[] => []);
-
-    if (countPerRecipient > 0) {
-      if (strategy === 'round-robin') {
-        for (let index = 0; index < dealtCards.length; index += 1) {
-          hands[index % recipients.length].push(dealtCards[index]);
-        }
-      } else {
-        for (let recipientIndex = 0; recipientIndex < recipients.length; recipientIndex += 1) {
-          const start = recipientIndex * countPerRecipient;
-
-          for (let offset = 0; offset < countPerRecipient; offset += 1) {
-            hands[recipientIndex].push(dealtCards[start + offset]);
-          }
-        }
-      }
-    }
-
     this._locked = true;
 
     try {
+      const previousCards = this._collection.toArray();
+      const previousOwners = previousCards.map((card): { card: TCard; owner: unknown } => ({
+        card,
+        owner: card.owner,
+      }));
+      const dealtCards = previousCards.slice(0, total);
+      const hands: TCard[][] = recipients.map((): TCard[] => []);
+
+      if (countPerRecipient > 0) {
+        if (strategy === 'round-robin') {
+          for (let index = 0; index < dealtCards.length; index += 1) {
+            hands[index % recipients.length].push(dealtCards[index]);
+          }
+        } else {
+          for (let recipientIndex = 0; recipientIndex < recipients.length; recipientIndex += 1) {
+            const start = recipientIndex * countPerRecipient;
+
+            for (let offset = 0; offset < countPerRecipient; offset += 1) {
+              hands[recipientIndex].push(dealtCards[start + offset]);
+            }
+          }
+        }
+      }
+
       for (let index = 0; index < recipients.length; index += 1) {
         if (!recipients[index].canAddMany(hands[index])) {
           throw new Error(`cards-utils: recipient ${index} cannot accept the dealt cards`);

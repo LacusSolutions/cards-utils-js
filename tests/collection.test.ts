@@ -1121,6 +1121,122 @@ describe('CardCollection', () => {
       expect(target.size).toBe(0);
     });
 
+    it('locks before owner reads during removal preflight and index lookup', () => {
+      const collection = new CardCollection({ owner: 'alice' });
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+
+      collection.addMany([first, second]);
+
+      let armed = true;
+
+      Object.defineProperty(second, 'owner', {
+        configurable: true,
+        get(this: Card): unknown {
+          if (armed) {
+            collection.reverse();
+          }
+
+          return originalCardOwnerGetter.call(this);
+        },
+      });
+
+      const actions: Array<() => unknown> = [
+        (): unknown => collection.remove(second),
+        (): unknown => collection.removeAt(1),
+        (): unknown => collection.removeWhere((): boolean => true),
+        (): unknown => collection.clear(),
+        (): unknown => collection.discard(second),
+      ];
+
+      for (const action of actions) {
+        expect(action).toThrow('locked');
+        expect(collection.toArray()).toEqual([first, second]);
+      }
+
+      armed = false;
+      expect(first.owner).toBe('alice');
+      expect(second.owner).toBe('alice');
+      expect(() => new CardCollection().add(first)).toThrow(
+        'already belongs to another collection',
+      );
+      expect(() => new CardCollection().add(second)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
+    it('locks before owner reads that add cards during removeWhere', () => {
+      const collection = new CardCollection({ owner: 'alice' });
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+      const extra = card('clubs', '2');
+
+      collection.addMany([first, second]);
+
+      let armed = true;
+
+      Object.defineProperty(second, 'owner', {
+        configurable: true,
+        get(this: Card): unknown {
+          if (armed) {
+            armed = false;
+            collection.add(extra);
+          }
+
+          return originalCardOwnerGetter.call(this);
+        },
+      });
+
+      expect(() => collection.removeWhere((): boolean => true)).toThrow('locked');
+      expect(armed).toBe(false);
+      expect(collection.toArray()).toEqual([first, second]);
+      expect(collection.has(extra)).toBe(false);
+      expect(() => new CardCollection().add(extra)).not.toThrow();
+    });
+
+    it('restores remaining cards when a card proxy is revoked during rollback', () => {
+      const source = new CardCollection();
+      const other = card('spades', 'K');
+      const targetCard = card('hearts', 'A');
+      const proxyApi = (
+        globalThis as unknown as {
+          Proxy: {
+            revocable<T extends object>(target: T, handler: object): { proxy: T; revoke(): void };
+          };
+        }
+      ).Proxy;
+      const { proxy, revoke } = proxyApi.revocable(targetCard, {});
+      let phase = 0;
+      const target = new CardCollection({
+        validator: (candidate): boolean => {
+          if (candidate === proxy) {
+            phase += 1;
+
+            if (phase === 1) {
+              return true;
+            }
+
+            revoke();
+
+            return false;
+          }
+
+          return true;
+        },
+      });
+
+      source.addMany([proxy, other]);
+
+      expect(() => source.transferTo(target, [proxy, other])).toThrow(
+        'rejected by the collection validator',
+      );
+      expect(source.toArray()).toEqual([other]);
+      expect(source.has(other)).toBe(true);
+      expect(() => new CardCollection().add(other)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
     it('contains owner getter errors during removal rollback', () => {
       const collection = new CardCollection({ owner: 'alice' });
       const first = card('hearts', 'A');

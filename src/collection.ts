@@ -658,15 +658,14 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   public remove(card: TCard): TCard | undefined {
     this._assertUnlocked('remove');
 
-    const index = this._cards.indexOf(card);
-
-    if (index === -1) {
-      return undefined;
-    }
-
-    this._assertCardReleasable(card);
-
     return this._runRemovalTransaction('remove', () => {
+      const index = this._cards.indexOf(card);
+
+      if (index === -1) {
+        return undefined;
+      }
+
+      this._assertCardReleasable(card);
       this._releaseCard(card);
       this._cards.splice(index, 1);
       this._touch();
@@ -701,13 +700,13 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    */
   public removeAt(index: number): TCard {
     this._assertUnlocked('removeAt');
-    this._assertIndex(index, false);
-
-    const removed = this._cards[index];
-
-    this._assertCardReleasable(removed);
 
     return this._runRemovalTransaction('removeAt', () => {
+      this._assertIndex(index, false);
+
+      const removed = this._cards[index];
+
+      this._assertCardReleasable(removed);
       this._releaseCard(removed);
       this._cards.splice(index, 1);
       this._touch();
@@ -748,11 +747,11 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       return removed;
     }
 
-    for (const card of removed) {
-      this._assertCardReleasable(card);
-    }
-
     return this._runRemovalTransaction('removeWhere', () => {
+      for (const card of removed) {
+        this._assertCardReleasable(card);
+      }
+
       for (const card of removed) {
         this._releaseCard(card);
       }
@@ -777,17 +776,17 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
     this._assertListBelongsToCollection(list);
 
-    for (const card of list) {
-      if (card.owner !== undefined && !canAssignCardOwner(card)) {
-        throw new TypeError('cards-utils: card ownership cannot be released');
-      }
-
-      if (!canDetachCardFromCollection(card)) {
-        throw new TypeError('cards-utils: card membership cannot be released');
-      }
-    }
-
     return this._runRemovalTransaction('discard', () => {
+      for (const card of list) {
+        if (card.owner !== undefined && !canAssignCardOwner(card)) {
+          throw new TypeError('cards-utils: card ownership cannot be released');
+        }
+
+        if (!canDetachCardFromCollection(card)) {
+          throw new TypeError('cards-utils: card membership cannot be released');
+        }
+      }
+
       for (const card of list) {
         const cardIndex = this._cards.indexOf(card);
 
@@ -815,11 +814,11 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   public clear(): this {
     this._assertUnlocked('clear');
 
-    for (const card of this._cards) {
-      this._assertCardReleasable(card);
-    }
-
     return this._runRemovalTransaction('clear', () => {
+      for (const card of this._cards) {
+        this._assertCardReleasable(card);
+      }
+
       for (const card of this._cards) {
         this._releaseCard(card);
       }
@@ -1492,7 +1491,24 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     const restoredCards = snapshot.slice();
 
     for (const entry of owners) {
-      let currentCollection = getCardCollection(entry.card);
+      let currentCollection: object | undefined;
+      let membershipReadable = true;
+
+      try {
+        currentCollection = getCardCollection(entry.card);
+      } catch {
+        membershipReadable = false;
+      }
+
+      if (!membershipReadable) {
+        const cardIndex = restoredCards.indexOf(entry.card);
+
+        if (cardIndex !== -1) {
+          restoredCards.splice(cardIndex, 1);
+        }
+
+        continue;
+      }
 
       if (currentCollection !== undefined && currentCollection !== (this as unknown as object)) {
         if (currentCollection instanceof CardCollection) {
@@ -1507,7 +1523,21 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
           }
         }
 
-        currentCollection = getCardCollection(entry.card);
+        try {
+          currentCollection = getCardCollection(entry.card);
+        } catch {
+          membershipReadable = false;
+        }
+
+        if (!membershipReadable) {
+          const cardIndex = restoredCards.indexOf(entry.card);
+
+          if (cardIndex !== -1) {
+            restoredCards.splice(cardIndex, 1);
+          }
+
+          continue;
+        }
       }
 
       if (currentCollection !== undefined && currentCollection !== (this as unknown as object)) {
@@ -1543,7 +1573,15 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
           ownerRestored = false;
         }
 
-        if (!ownerRestored && canAssignCardOwner(entry.card)) {
+        let ownerWritable: boolean;
+
+        try {
+          ownerWritable = canAssignCardOwner(entry.card);
+        } catch {
+          ownerWritable = false;
+        }
+
+        if (!ownerRestored && ownerWritable) {
           try {
             setCardOwnerDirect(entry.card, entry.owner);
           } catch {
@@ -1552,7 +1590,19 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         }
       }
 
-      const membershipAfterOwner = getCardCollection(entry.card);
+      let membershipAfterOwner: object | undefined;
+
+      try {
+        membershipAfterOwner = getCardCollection(entry.card);
+      } catch {
+        const cardIndex = restoredCards.indexOf(entry.card);
+
+        if (cardIndex !== -1) {
+          restoredCards.splice(cardIndex, 1);
+        }
+
+        continue;
+      }
 
       if (
         membershipAfterOwner !== undefined
@@ -1583,11 +1633,24 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     }
 
     for (const card of this._cards) {
-      if (
-        restoredCards.indexOf(card) === -1
-        && getCardCollection(card) === (this as unknown as object)
-      ) {
-        this._releaseCard(card);
+      if (restoredCards.indexOf(card) !== -1) {
+        continue;
+      }
+
+      let membership: object | undefined;
+
+      try {
+        membership = getCardCollection(card);
+      } catch {
+        membership = undefined;
+      }
+
+      if (membership === (this as unknown as object)) {
+        try {
+          this._releaseCard(card);
+        } catch {
+          // Keep restoring the remaining cards.
+        }
       }
     }
 

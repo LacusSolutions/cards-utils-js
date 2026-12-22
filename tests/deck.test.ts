@@ -8,6 +8,10 @@ function card(symbol: string, value: string, id?: string): Card<string, string> 
   return new Card<string, string>({ symbol, value, id });
 }
 
+const originalCardOwnerGetter = Object.getOwnPropertyDescriptor(Card.prototype, 'owner')?.get as (
+  this: Card,
+) => unknown;
+
 function makeThree(): Array<Card<string, string>> {
   return [card('hearts', 'A'), card('spades', 'K'), card('hearts', '2')];
 }
@@ -253,6 +257,31 @@ describe('Deck', () => {
       expect(received).toEqual([]);
       expect(deck.toArray()).toEqual(cards);
       expect(cards.every((item): boolean => item.owner === owner)).toBe(true);
+    });
+
+    it('locks the deck before reading owner snapshots during deal', () => {
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+      const deck = new Deck({ cards: [first, second] });
+      const recipient = new CardCollection();
+
+      let armed = true;
+
+      Object.defineProperty(first, 'owner', {
+        configurable: true,
+        get(this: Card): unknown {
+          if (armed) {
+            armed = false;
+            deck.reverse();
+          }
+
+          return originalCardOwnerGetter.call(this);
+        },
+      });
+
+      expect(() => deck.deal(1, [recipient])).toThrow('locked');
+      expect(deck.toArray()).toEqual([first, second]);
+      expect(recipient.size).toBe(0);
     });
 
     it('locks deck mutations during recipient preflight and commit', () => {
