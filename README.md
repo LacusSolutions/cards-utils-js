@@ -186,7 +186,7 @@ Ownership is generic (`TOwner`) and integrates with arbitrary application player
 
 ### Presets
 
-Preset factories return fresh `Deck` instances with new `Card` objects on every call. All accept deck options plus `customize?: (cards) => cards`.
+Preset factories return fresh `Deck` instances with new `Card` objects on every call. All accept `PresetDeckOptions` — deck options excluding `cards` and `factory`, plus `customize?: (cards) => cards`.
 
 | Preset id            | Factory                           | Composition                                             |
 | -------------------- | --------------------------------- | ------------------------------------------------------- |

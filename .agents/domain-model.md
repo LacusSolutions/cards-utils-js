@@ -10,7 +10,7 @@
 - **Owner:** An arbitrary generic value (`TOwner`) associated with a card and/or a collection, typically an application-level player object or identifier.
 - **Duplicate policy:** A configurable rule deciding whether an incoming card conflicts with existing cards in a collection.
 - **Equivalence:** A predicate determining whether two cards represent the same logical definition. Defaults to `Card#isEquivalentTo` (deep structural comparison).
-- **Card receiver:** Reversible structural contract (`canAddMany`, `addMany`, `remove`) implemented by collections/decks and accepted by `deal`/`transferTo`. `remove` is required so failed multi-recipient commits can be rolled back.
+- **Card receiver:** Reversible structural contract (`canAddMany`, `addMany`, `remove`, optional `has`) implemented by collections/decks and accepted by `deal`/`transferTo`. `remove` is required so failed multi-recipient commits can be rolled back; rollback skips cards reported absent by `has` and ignores cleanup errors so source restoration proceeds, while receivers without `has` must tolerate removing absent cards.
 
 ## Card Model and Lifecycle
 
@@ -93,7 +93,7 @@ Invariants:
 - `deal(countPerRecipient, recipients, { strategy })` (and `dealTo`):
   - `strategy: 'round-robin'` (default) gives card `i` to recipient `i % recipients.length`.
   - `strategy: 'block'` gives each recipient `countPerRecipient` consecutive cards.
-  - Recipients must be distinct reversible card receivers (`CardReceiver`, including `remove`) — missing rollback capability is rejected before removing deck cards. Total required cards must be available; every recipient is preflighted with `canAddMany` before any deck card is removed. If a recipient rejects during commit after ownership release, the deck and previously accepted hands are rolled back/restored with their original order and ownership.
+  - Recipients must be distinct reversible card receivers (`CardReceiver`, including `remove`) — missing rollback capability is rejected before removing deck cards. Total required cards must be available; the deck is locked against reentrant mutations throughout recipient preflight and commit; every recipient is preflighted with `canAddMany` before any deck card is removed. If a recipient rejects during commit after ownership release, the deck and previously accepted hands are rolled back/restored with their original order and ownership, subject to the deck's admission rules still accepting the restored cards (stateful validators may prevent full restoration; see ADR-015).
 - `dealTo(recipient, count, options)` is the single-recipient convenience form.
 - `reset()` clears the deck and, if a `factory` was configured, repopulates it with freshly generated cards. Without a factory, `reset()` simply clears the deck. If replacement cards are rejected, the previous cards, order, membership, and ownership are restored, provided the configured admission rules still accept the previous cards on re-insertion; a stateful validator that rejects both replacement and previous cards can leave the deck empty (see `.agents/decisions.md` ADR-015).
 - `clone(options)` preserves configuration and factory while cloning cards; `preserveOwner` restores individual card owners as well as the deck owner.
