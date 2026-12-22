@@ -1,0 +1,112 @@
+# API Design
+
+## General Conventions
+
+- All public runtime symbols and types are exported from `src/index.ts`; there is no default export.
+- Classes are generic and infer types from constructor inputs where possible. Consumers may specify explicit generics for stronger domain types.
+- Configuration is passed through typed options objects (`CardCollectionOptions`, `DeckOptions`, `PresetDeckOptions`, `DealOptions`).
+- Card definitions are immutable and defensively copied. Collection operations mutate the collection and return `this` when chaining is useful; queries return values or new arrays.
+- Internal arrays are never exposed; `toArray()` returns a shallow copy. `filter`/`map`/`groupBy` return new arrays/groups.
+- Error messages use the `cards-utils:` prefix. Use `TypeError` for invalid types/options, `RangeError` for numeric bounds/random values, and `Error` for domain conflicts.
+
+## Card API
+
+```ts
+new Card<TSymbol, TValue, TAttributes extends object, TOwner>(data: CardData)
+```
+
+`CardData`: `{ symbol, value, id?, name?, category?, attributes? }`.
+
+Properties (getters): `symbol`, `value`, `id`, `name`, `category`, `attributes`, `owner`.
+
+Methods:
+
+- `getAttribute(key)`, `hasAttribute(key)` — attribute access.
+- `isEquivalentTo(other: CardLike): boolean` — logical definition equality, ignoring `id` and `owner`.
+- `isSameInstance(other: unknown): boolean` — reference equality.
+- `assignOwner(owner): this`, `clearOwner(): this`, `isOwned(): boolean`, `isOwnedBy(owner): boolean`.
+- `clone(options?: CardCloneOptions): Card` — defaults drop id/owner; options preserve them.
+- `toJSON(): CardData` — plain definition snapshot (ownership excluded).
+- `Card.fromJSON<...>(data): Card` — validated deserialization.
+
+Defensive behavior: `symbol`, `value`, and `attributes` are deep-cloned on input and getter access; mutation of consumer input/output copies cannot alter internal card state.
+
+## CardCollection API
+
+### Types and Options
+
+- `CardCollectionOptions<TCard, TOwner>`: `cards`, `owner`, `duplicatePolicy`, `areEquivalent`, `comparator`, `random`, `validator`.
+- `DuplicatePolicy<TCard>`: `'allow' | 'reject-id' | 'reject-equivalent' | ((existing, incoming) => boolean)`; default exported as `DEFAULT_DUPLICATE_POLICY = 'reject-id'`.
+- `CardComparator<TCard>`, `CardEquivalence<TCard>`, `CardValidator<TCard>`, `RandomSource`, `CardPredicate<TCard>`, `CardCallback<TCard>`.
+- `CardReceiver<TCard>`: structural contract with `canAddMany(cards): boolean` and `addMany(cards): unknown`.
+- `CardGroup<TKey, TCard>`: `{ key, cards }`.
+- `CollectionCloneOptions`: `{ preserveId?: boolean; preserveOwner?: boolean }`.
+
+Getters: `size`, `isEmpty`, `owner`, `duplicatePolicy`, `comparator`, `areEquivalent`, `random`, `validator`.
+
+### Collection Management
+
+- `toArray(): TCard[]`, `get(index): TCard`, `first(): TCard | undefined`, `last(): TCard | undefined`
+- `forEach(callback)`, `map(callback)`, `filter(predicate)`, `find(predicate)`, `findById(id)`, `has(card)`, `hasId(id)`, `some(predicate)`, `every(predicate)`
+- `canAdd(card)`, `canAddMany(cards)`
+- `add(card): this`, `addMany(cards): this`, `insert(index, card): this`, `insertMany(index, cards): this`
+- `remove(card)`, `removeById(id)`, `removeAt(index)`, `removeWhere(predicate)`
+- `discard(cardOrCards): TCard[]`, `clear(): this`
+- `assignOwner(owner): this`, `clearOwner(): this`
+- `transferTo(target: CardReceiver<TCard>, cardOrCards): TCard[]`
+- `clone(options?): CardCollection`, `toJSON(): CardData[]`
+
+Batch add/insert operations validate all cards before mutating. `transferTo` preflights target acceptance and validates that every listed card belongs to the source and appears once.
+
+### Ordering and Organization
+
+- `shuffle(): this` — Fisher-Yates using configured `random`; validates values in `[0, 1)`.
+- `sort(comparator?): this` — stable merge sort; uses explicit comparator or configured `comparator`; throws `TypeError` if none is available or comparator returns a non-finite number.
+- `reverse(): this`
+- `cut(position): this`
+- `groupBy(keySelector)`, `groupBySymbol()`, `groupByValue()`, `groupByCategory()`
+
+### Membership and Ownership
+
+- A card instance can live in only one collection; `add`/`insert` reject cards held elsewhere.
+- Owned collections claim cards on add and release their own cards on removal; unowned collections leave ownership untouched.
+- `discard` clears ownership unconditionally; `clearOwner` releases only cards owned by the previous collection owner.
+
+## Deck API
+
+`DeckOptions<TCard, TOwner>` extends `CardCollectionOptions` with `factory?: () => readonly TCard[]`.
+
+The deck exposes the same collection getters and methods as `CardCollection` (delegated through composition), plus:
+
+- `draw(): TCard` / `draw(count: number): TCard[]` — removes from index `0`; throws `RangeError` on empty/invalid counts.
+- `peek(): TCard | undefined` / `peek(count: number): TCard[]` — non-mutating front inspection.
+- `deal(countPerRecipient, recipients, options?): TCard[][]` — distribution strategies `'round-robin'` (default) and `'block'`; preflights all recipients before mutation.
+- `dealTo(recipient, countPerRecipient, options?): TCard[]`.
+- `reset(): this` — clears and rebuilds from `factory` if present.
+- `clone(options?): Deck`, `toJSON()`, `static fromJSON(data, options?)`.
+
+Recipients are typed as `CardReceiver<TCard>`; both `CardCollection` and `Deck` satisfy the contract. Dealing preflight uses `canAddMany` on each recipient, then removes cards from the deck and commits additions.
+
+## Presets and Registry API
+
+- `PresetDeckOptions<TCard>`: `DeckOptions<TCard>` minus `cards`/`factory`, plus optional `customize?: (cards: TCard[]) => TCard[]`.
+- Individual factories: `createStandardDeck`, `createStandardDeckWithJokers`, `createTrucoDeck(variant, options?)`, `createSpanishDeck({ size?, ...options })`, `createGermanDeck`, `createElferRausDeck`, `createTarotDeck`, `createEuchreDeck`, `createPinochleDeck({ decks?, ...options })`.
+- `DeckPreset<TCard>`: metadata (`id`, `name`, `description`, `cardCount`) plus `createDeck(options?)`.
+- `DeckPresetRegistry`: `register(preset)`, `has(id)`, `get(id)`, `list()`, `createDeck<TCard>(id, options?)`.
+- `deckPresets`: built-in registry instance.
+- `createDeckByPreset(id, options?)`, `getDeckPreset(id)`, `listDeckPresets()`.
+
+Registry metadata getters return copies; duplicate/unknown preset ids throw `Error`, invalid preset definitions throw `TypeError`. All preset factory calls create independent card instances and decks.
+
+## Mutation Conventions
+
+- Chainable mutators (`add`, `addMany`, `insert`, `insertMany`, `clear`, `assignOwner`, `clearOwner`, `shuffle`, `sort`, `reverse`, `cut`, `reset`) return `this`.
+- `remove*`/`discard`/`transferTo`/`draw`/`deal` return removed/moved/dealt cards.
+- Predictable boundaries avoid partial mutation: batches, transfers, deals, and draws validate before committing; `shuffle` validates random values before swapping.
+- Clones and preset invocations never share card instances or collection state with originals.
+
+## TypeScript and Plain JavaScript Use
+
+- Public types are exported alongside runtime values; `import type` works for type-only consumers.
+- Plain JavaScript consumers can construct `new Card({ symbol, value })`, `new Deck({ cards })`, and call preset factories/registry helpers without generics.
+- Generics default to `unknown` / `Card` where unconstrained, while helper types narrow presets automatically.
