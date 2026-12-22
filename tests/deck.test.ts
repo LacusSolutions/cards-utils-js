@@ -1,0 +1,413 @@
+import { describe, expect, it } from 'bun:test';
+
+import { Card } from '../src/card';
+import { CardCollection } from '../src/collection';
+import { type DealStrategy, Deck, type DeckOptions } from '../src/deck';
+
+function card(symbol: string, value: string, id?: string): Card<string, string> {
+  return new Card<string, string>({ symbol, value, id });
+}
+
+function makeThree(): Array<Card<string, string>> {
+  return [card('hearts', 'A'), card('spades', 'K'), card('hearts', '2')];
+}
+
+describe('Deck', () => {
+  describe('when constructed', () => {
+    it('extends collection behavior and accepts initial cards or a factory', () => {
+      const cards = makeThree();
+      const deck = new Deck({ cards, owner: 'table' });
+
+      expect(deck.size).toBe(3);
+      expect(deck.first()).toBe(cards[0]);
+      expect(deck.owner).toBe('table');
+      expect(cards.every((item) => item.owner === 'table')).toBe(true);
+
+      const generated = new Deck({ factory: makeThree });
+
+      expect(generated.size).toBe(3);
+      expect(generated.get(0)).not.toBe(cards[0]);
+      expect(generated.get(0).isEquivalentTo(cards[0])).toBe(true);
+    });
+
+    it('rejects invalid constructor options and factories', () => {
+      expect(() => new Deck(null as unknown as DeckOptions)).toThrow(TypeError);
+      expect(() => new Deck([] as unknown as DeckOptions)).toThrow(TypeError);
+      expect(() => new Deck({ cards: 'nope' as unknown as Card[] })).toThrow(TypeError);
+      expect(() => new Deck({ factory: 'nope' as unknown as () => Card[] })).toThrow(TypeError);
+      expect(() => new Deck({ factory: (): Card[] => 'nope' as unknown as Card[] })).toThrow(
+        TypeError,
+      );
+    });
+  });
+
+  describe('when drawing and peeking', () => {
+    it('draws the top card and removes it from the deck', () => {
+      const cards = makeThree();
+      const deck = new Deck({ cards, owner: 'alice' });
+
+      const drawn = deck.draw();
+
+      expect(drawn).toBe(cards[0]);
+      expect(deck.size).toBe(2);
+      expect(deck.first()).toBe(cards[1]);
+      expect(drawn.owner).toBeUndefined();
+    });
+
+    it('draws multiple cards in deck order', () => {
+      const cards = makeThree();
+      const deck = new Deck({ cards });
+
+      const drawn = deck.draw(2);
+
+      expect(drawn).toEqual([cards[0], cards[1]]);
+      expect(deck.toArray()).toEqual([cards[2]]);
+    });
+
+    it('rejects invalid draws without mutating the deck', () => {
+      const empty = new Deck();
+
+      expect(() => empty.draw()).toThrow(RangeError);
+      expect(() => empty.draw(1)).toThrow(RangeError);
+
+      const deck = new Deck({ cards: makeThree() });
+
+      expect(() => deck.draw(0)).toThrow(RangeError);
+      expect(() => deck.draw(-1)).toThrow(RangeError);
+      expect(() => deck.draw(1.5)).toThrow(RangeError);
+      expect(() => deck.draw(4)).toThrow(RangeError);
+      expect(deck.size).toBe(3);
+    });
+
+    it('peeks without changing the deck', () => {
+      const cards = makeThree();
+      const deck = new Deck({ cards });
+
+      expect(deck.peek()).toBe(cards[0]);
+      expect(deck.peek(2)).toEqual([cards[0], cards[1]]);
+      expect(deck.peek(0)).toEqual([]);
+      expect(deck.size).toBe(3);
+      expect(new Deck().peek()).toBeUndefined();
+    });
+
+    it('rejects invalid peeks', () => {
+      const deck = new Deck({ cards: makeThree() });
+
+      expect(() => deck.peek(-1)).toThrow(RangeError);
+      expect(() => deck.peek(1.5)).toThrow(RangeError);
+      expect(() => deck.peek(4)).toThrow(RangeError);
+    });
+  });
+
+  describe('when dealing', () => {
+    it('deals cards round-robin by default', () => {
+      const deck = new Deck({
+        cards: [
+          card('hearts', '1'),
+          card('hearts', '2'),
+          card('hearts', '3'),
+          card('hearts', '4'),
+          card('hearts', '5'),
+          card('hearts', '6'),
+        ],
+      });
+      const alice = new CardCollection({ owner: 'alice' });
+      const bob = new CardCollection({ owner: 'bob' });
+
+      const hands = deck.deal(2, [alice, bob]);
+
+      expect(hands.map((hand) => hand.map((item) => item.value))).toEqual([
+        ['1', '3'],
+        ['2', '4'],
+      ]);
+      expect(alice.toArray().map((item) => item.value)).toEqual(['1', '3']);
+      expect(bob.toArray().map((item) => item.value)).toEqual(['2', '4']);
+      expect(deck.size).toBe(2);
+      expect(alice.get(0).owner).toBe('alice');
+      expect(bob.get(0).owner).toBe('bob');
+    });
+
+    it('deals contiguous blocks with the block strategy', () => {
+      const deck = new Deck({
+        cards: [
+          card('hearts', '1'),
+          card('hearts', '2'),
+          card('hearts', '3'),
+          card('hearts', '4'),
+          card('hearts', '5'),
+          card('hearts', '6'),
+        ],
+      });
+      const alice = new CardCollection();
+      const bob = new CardCollection();
+
+      const hands = deck.deal(2, [alice, bob], { strategy: 'block' });
+
+      expect(hands.map((hand) => hand.map((item) => item.value))).toEqual([
+        ['1', '2'],
+        ['3', '4'],
+      ]);
+      expect(deck.toArray().map((item) => item.value)).toEqual(['5', '6']);
+    });
+
+    it('deals zero cards without mutating the deck', () => {
+      const deck = new Deck({ cards: makeThree() });
+      const alice = new CardCollection();
+
+      expect(deck.deal(0, [alice])).toEqual([[]]);
+      expect(deck.size).toBe(3);
+      expect(alice.size).toBe(0);
+    });
+
+    it('deals to a single recipient through dealTo', () => {
+      const deck = new Deck({ cards: makeThree() });
+      const alice = new CardCollection();
+
+      const dealt = deck.dealTo(alice, 2);
+
+      expect(dealt.map((item) => item.value)).toEqual(['A', 'K']);
+      expect(alice.toArray()).toEqual(dealt);
+    });
+
+    it('rejects invalid deal arguments', () => {
+      const deck = new Deck({ cards: makeThree() });
+      const recipient = new CardCollection();
+
+      expect(() => deck.deal(-1, [recipient])).toThrow(RangeError);
+      expect(() => deck.deal(1.5, [recipient])).toThrow(RangeError);
+      expect(() => deck.deal(1, 'nope' as unknown as CardCollection[])).toThrow(TypeError);
+      expect(() => deck.deal(1, [])).toThrow(RangeError);
+      expect(() => deck.deal(1, [{} as unknown as CardCollection])).toThrow(TypeError);
+      expect(() => deck.deal(1, [recipient, recipient])).toThrow(Error);
+      expect(() =>
+        deck.deal(1, [recipient], null as unknown as { strategy: DealStrategy }),
+      ).toThrow(TypeError);
+      expect(() =>
+        deck.deal(1, [recipient], { strategy: 'other' as unknown as DealStrategy }),
+      ).toThrow(TypeError);
+    });
+
+    it('does not mutate deck or recipients when the deck lacks enough cards', () => {
+      const deck = new Deck({ cards: makeThree() });
+      const alice = new CardCollection();
+      const bob = new CardCollection();
+
+      expect(() => deck.deal(2, [alice, bob])).toThrow(RangeError);
+      expect(deck.size).toBe(3);
+      expect(alice.size).toBe(0);
+      expect(bob.size).toBe(0);
+    });
+
+    it('does not mutate deck or recipients when a recipient rejects cards', () => {
+      const deck = new Deck({ cards: makeThree() });
+      const rejecting = new CardCollection({
+        validator: (item): boolean => item.value !== 'K',
+      });
+      const other = new CardCollection();
+
+      expect(() => deck.deal(1, [other, rejecting])).toThrow(Error);
+      expect(deck.size).toBe(3);
+      expect(other.size).toBe(0);
+      expect(rejecting.size).toBe(0);
+    });
+  });
+
+  describe('when resetting', () => {
+    it('clears the deck when no factory is configured', () => {
+      const deck = new Deck({ cards: makeThree() });
+
+      expect(deck.reset()).toBe(deck);
+      expect(deck.size).toBe(0);
+    });
+
+    it('rebuilds independent cards from the factory and reapplies customization', () => {
+      let generation = 0;
+      const deck = new Deck({
+        factory: (): Array<Card<string, string>> => {
+          generation += 1;
+
+          return [card('hearts', `A-${generation}`)];
+        },
+      });
+
+      expect(deck.get(0).value).toBe('A-1');
+      deck.reset();
+      expect(deck.get(0).value).toBe('A-2');
+      expect(deck.size).toBe(1);
+    });
+
+    it('rejects a factory that stops returning an array', () => {
+      let valid = true;
+      const deck = new Deck({
+        factory: (): Array<Card<string, string>> =>
+          valid ? makeThree() : ('nope' as unknown as Array<Card<string, string>>),
+      });
+
+      valid = false;
+      expect(() => deck.reset()).toThrow(TypeError);
+      expect(deck.size).toBe(3);
+    });
+  });
+
+  describe('when cloning and serializing', () => {
+    it('clones the deck with independent cards and the same configuration', () => {
+      const original = new Deck({
+        cards: [new Card({ symbol: 'hearts', value: 'A', id: 'one' })],
+        owner: 'alice',
+        duplicatePolicy: 'reject-equivalent',
+        comparator: (left, right): number => left.value.localeCompare(right.value),
+        factory: (): Array<Card<string, string>> => [new Card({ symbol: 'clubs', value: '2' })],
+      });
+      const clone = original.clone();
+
+      expect(clone).not.toBe(original);
+      expect(clone.size).toBe(1);
+      expect(clone.get(0)).not.toBe(original.get(0));
+      expect(clone.get(0).id).toBeUndefined();
+      expect(clone.owner).toBeUndefined();
+      expect(clone.duplicatePolicy).toBe('reject-equivalent');
+      expect(clone.comparator).toBe(original.comparator);
+
+      clone.reset();
+      expect(clone.get(0).value).toBe('2');
+      expect(original.get(0).value).toBe('A');
+
+      const preserved = original.clone({ preserveId: true, preserveOwner: true });
+
+      expect(preserved.get(0).id).toBe('one');
+      expect(preserved.owner).toBe('alice');
+      expect(preserved.get(0).owner).toBe('alice');
+      expect(() => original.clone(null as unknown as Record<string, boolean>)).toThrow(TypeError);
+    });
+
+    it('round-trips through fromJSON and validates input', () => {
+      const original = new Deck({
+        cards: [
+          new Card({ symbol: 'hearts', value: 'A', id: 'a' }),
+          new Card({ symbol: 'spades', value: 'K', attributes: { x: 1 } }),
+        ],
+      });
+      const restored = Deck.fromJSON(original.toJSON());
+
+      expect(restored).not.toBe(original);
+      expect(restored.toJSON()).toEqual(original.toJSON());
+      expect(restored.get(0)).not.toBe(original.get(0));
+      expect(() => Deck.fromJSON('nope' as unknown as Card[])).toThrow(TypeError);
+      expect(() => Deck.fromJSON([], null as unknown as DeckOptions)).toThrow(TypeError);
+    });
+  });
+
+  describe('when delegating collection operations', () => {
+    it('exposes configuration getters', () => {
+      const comparator = (left: Card<string, string>, right: Card<string, string>): number =>
+        left.value.localeCompare(right.value);
+      const random = (): number => 0.5;
+      const validator = (item: Card<string, string>): boolean => item.value.length > 0;
+      const areEquivalent = (left: Card<string, string>, right: Card<string, string>): boolean =>
+        left.value === right.value;
+      const deck = new Deck({
+        cards: makeThree(),
+        duplicatePolicy: 'reject-equivalent',
+        comparator,
+        random,
+        validator,
+        areEquivalent,
+      });
+
+      expect(deck.duplicatePolicy).toBe('reject-equivalent');
+      expect(deck.comparator).toBe(comparator);
+      expect(deck.random).toBe(random);
+      expect(deck.validator).toBe(validator);
+      expect(deck.areEquivalent).toBe(areEquivalent);
+    });
+
+    it('delegates queries and iteration', () => {
+      const cards = makeThree();
+      const deck = new Deck({
+        cards: [
+          new Card({ symbol: 'hearts', value: 'A', id: 'a', category: 'red' }),
+          new Card({ symbol: 'spades', value: 'K', id: 'k', category: 'black' }),
+          new Card({ symbol: 'hearts', value: '2', id: 'two', category: 'red' }),
+        ],
+      });
+      const visited: string[] = [];
+
+      deck.forEach((item, index): void => {
+        visited.push(`${index}:${item.value}`);
+      });
+
+      expect(deck.toArray().length).toBe(3);
+      expect(deck.get(0).value).toBe('A');
+      expect(deck.first()?.value).toBe('A');
+      expect(deck.last()?.value).toBe('2');
+      expect(visited).toEqual(['0:A', '1:K', '2:2']);
+      expect(deck.map((item): string => item.value)).toEqual(['A', 'K', '2']);
+      expect(deck.filter((item): boolean => item.symbol === 'hearts').length).toBe(2);
+      expect(deck.find((item): boolean => item.value === 'K')?.symbol).toBe('spades');
+      expect(deck.findById('two')?.value).toBe('2');
+      expect(deck.findById('missing')).toBeUndefined();
+      expect(deck.has(deck.get(0))).toBe(true);
+      expect(deck.has(cards[0])).toBe(false);
+      expect(deck.hasId('a')).toBe(true);
+      expect(deck.hasId('missing')).toBe(false);
+      expect(deck.some((item): boolean => item.value === 'A')).toBe(true);
+      expect(deck.every((item): boolean => item.symbol.length > 0)).toBe(true);
+      expect(deck.canAdd(card('clubs', '3'))).toBe(true);
+      expect(deck.canAddMany([card('clubs', '3'), card('clubs', '4')])).toBe(true);
+    });
+
+    it('delegates mutations and ownership', () => {
+      const deck = new Deck();
+      const first = card('hearts', 'A', 'a');
+      const second = card('spades', 'K', 'k');
+      const third = card('clubs', '2', 'two');
+
+      expect(deck.add(first)).toBe(deck);
+      expect(deck.addMany([second, third])).toBe(deck);
+      expect(deck.size).toBe(3);
+      expect(deck.insert(0, card('diamonds', '3'))).toBe(deck);
+      expect(deck.insertMany(0, [card('diamonds', '4')])).toBe(deck);
+      expect(deck.removeById('two')).toBe(third);
+      expect(deck.remove(deck.first() as Card<string, string>)).toBeDefined();
+      expect(deck.removeAt(0)).toBeDefined();
+      expect(deck.removeWhere((item): boolean => item.value === 'A').length).toBe(1);
+      expect(deck.discard(deck.get(0))).toHaveLength(1);
+      expect(deck.assignOwner('alice')).toBe(deck);
+      expect(deck.owner).toBe('alice');
+      expect(deck.clearOwner()).toBe(deck);
+      expect(deck.owner).toBeUndefined();
+      expect(deck.clear()).toBe(deck);
+      expect(deck.isEmpty).toBe(true);
+    });
+
+    it('delegates ordering, grouping, shuffling, and transfers', () => {
+      const deck = new Deck({
+        cards: [
+          new Card({ symbol: 'hearts', value: '2', category: 'red' }),
+          new Card({ symbol: 'spades', value: 'A', category: 'black' }),
+          new Card({ symbol: 'hearts', value: 'K', category: 'red' }),
+        ],
+        random: (): number => 0.25,
+      });
+
+      expect(deck.sort((left, right): number => left.value.localeCompare(right.value))).toBe(deck);
+      expect(deck.toArray().map((item): string => item.value)).toEqual(['2', 'A', 'K']);
+      expect(deck.reverse()).toBe(deck);
+      expect(deck.toArray().map((item): string => item.value)).toEqual(['K', 'A', '2']);
+      expect(deck.cut(1)).toBe(deck);
+      expect(deck.toArray().map((item): string => item.value)).toEqual(['A', '2', 'K']);
+      expect(deck.groupBy((item): string => item.category ?? '').length).toBe(2);
+      expect(deck.groupBySymbol().map((group): unknown => group.key)).toEqual(['spades', 'hearts']);
+      expect(deck.groupByValue().length).toBe(3);
+      expect(deck.groupByCategory().map((group): unknown => group.key)).toEqual(['black', 'red']);
+      expect(deck.shuffle()).toBe(deck);
+
+      const target = new CardCollection<Card<string, string>>();
+      const moved = deck.transferTo(target, deck.get(0));
+
+      expect(moved).toHaveLength(1);
+      expect(target.size).toBe(1);
+      expect(deck.size).toBe(2);
+    });
+  });
+});
