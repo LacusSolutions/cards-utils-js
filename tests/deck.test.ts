@@ -388,6 +388,30 @@ describe('Deck', () => {
       expect(deck.toArray()).toEqual([first, second]);
     });
 
+    it('restores deck state when a later card release fails during deal', () => {
+      const owner = { name: 'table' };
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+      const deck = new Deck({ cards: [first, second], owner });
+      const recipient = new CardCollection();
+
+      second.clearOwner = (): Card<string, string> => {
+        throw new Error('release failed');
+      };
+
+      expect(() => deck.deal(2, [recipient])).toThrow('release failed');
+      expect(deck.toArray()).toEqual([first, second]);
+      expect(first.owner).toBe(owner);
+      expect(second.owner).toBe(owner);
+      expect(recipient.size).toBe(0);
+      expect(() => new CardCollection().add(first)).toThrow(
+        'already belongs to another collection',
+      );
+      expect(() => new CardCollection().add(second)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
     it('restores an owned deck without revalidation when recipient commit fails', () => {
       const owner = { name: 'table' };
       const cards = [card('hearts', 'A'), card('spades', 'K')];
@@ -548,6 +572,7 @@ describe('Deck', () => {
       expect(lockError).toBeInstanceOf(Error);
       expect(deck.toArray()).toEqual([first, second]);
       expect(deck.has(extra)).toBe(false);
+      expect(1 / (first.owner as unknown as number)).toBe(Infinity);
       expect(1 / (second.owner as unknown as number)).toBe(Infinity);
       expect(() => new CardCollection().add(first)).toThrow(
         'already belongs to another collection',

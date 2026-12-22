@@ -10,6 +10,7 @@ import {
   detachCardFromCollection,
   getCardCollection,
   setCardOwner,
+  setCardOwnerDirect,
 } from './card';
 import {
   isFiniteNumber,
@@ -664,11 +665,14 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     }
 
     this._assertCardReleasable(card);
-    this._releaseCard(card);
-    this._cards.splice(index, 1);
-    this._touch();
 
-    return card;
+    return this._runRemovalTransaction('remove', () => {
+      this._releaseCard(card);
+      this._cards.splice(index, 1);
+      this._touch();
+
+      return card;
+    });
   }
 
   /**
@@ -702,11 +706,14 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     const removed = this._cards[index];
 
     this._assertCardReleasable(removed);
-    this._releaseCard(removed);
-    this._cards.splice(index, 1);
-    this._touch();
 
-    return removed;
+    return this._runRemovalTransaction('removeAt', () => {
+      this._releaseCard(removed);
+      this._cards.splice(index, 1);
+      this._touch();
+
+      return removed;
+    });
   }
 
   /**
@@ -737,21 +744,24 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       }
     }
 
+    if (removed.length === 0) {
+      return removed;
+    }
+
     for (const card of removed) {
       this._assertCardReleasable(card);
     }
 
-    for (const card of removed) {
-      this._releaseCard(card);
-    }
+    return this._runRemovalTransaction('removeWhere', () => {
+      for (const card of removed) {
+        this._releaseCard(card);
+      }
 
-    this._cards = kept;
-
-    if (removed.length > 0) {
+      this._cards = kept;
       this._touch();
-    }
 
-    return removed;
+      return removed;
+    });
   }
 
   /**
@@ -777,22 +787,24 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       }
     }
 
-    for (const card of list) {
-      const cardIndex = this._cards.indexOf(card);
+    return this._runRemovalTransaction('discard', () => {
+      for (const card of list) {
+        const cardIndex = this._cards.indexOf(card);
 
-      if (cardIndex !== -1) {
-        this._cards.splice(cardIndex, 1);
+        if (cardIndex !== -1) {
+          this._cards.splice(cardIndex, 1);
+        }
+
+        detachCardFromCollection(card);
+        card.clearOwner();
       }
 
-      detachCardFromCollection(card);
-      card.clearOwner();
-    }
+      if (list.length > 0) {
+        this._touch();
+      }
 
-    if (list.length > 0) {
-      this._touch();
-    }
-
-    return list;
+      return list;
+    });
   }
 
   /**
@@ -807,14 +819,16 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       this._assertCardReleasable(card);
     }
 
-    for (const card of this._cards) {
-      this._releaseCard(card);
-    }
+    return this._runRemovalTransaction('clear', () => {
+      for (const card of this._cards) {
+        this._releaseCard(card);
+      }
 
-    this._cards = [];
-    this._touch();
+      this._cards = [];
+      this._touch();
 
-    return this;
+      return this;
+    });
   }
 
   /**
@@ -1072,6 +1086,11 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     this._assertListBelongsToCollection(list);
 
     const version = this._version;
+    const previousCards = this._cards.slice();
+    const previousOwners = previousCards.map((card): CardOwnerSnapshot<TCard> => ({
+      card,
+      owner: card.owner,
+    }));
 
     this._locked = true;
 
@@ -1081,29 +1100,26 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       }
 
       this._assertUnmodified(version, 'transfer preflight');
-    } finally {
-      this._locked = false;
-    }
 
-    const owners: Array<{ card: TCard; owner: unknown }> = [];
-    const previousCards = this._cards.slice();
+      for (const card of list) {
+        this._assertCardReleasable(card);
+      }
 
-    for (const card of list) {
-      owners.push({ card, owner: card.owner });
-    }
+      let receiverStarted = false;
 
-    for (const card of list) {
-      this.remove(card);
-    }
-
-    this._locked = true;
-
-    try {
       try {
+        for (const card of list) {
+          this._removeCardLocked(card);
+        }
+
+        receiverStarted = true;
         target.addMany(list);
       } catch (error) {
-        this._rollbackReceiver(target, list);
-        this._restoreSnapshot(previousCards, owners);
+        if (receiverStarted) {
+          this._rollbackReceiver(target, list);
+        }
+
+        this._restoreSnapshot(previousCards, previousOwners);
         throw error;
       }
     } finally {
@@ -1415,6 +1431,49 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   }
 
   /**
+   * Runs a removal action while locked and restores the previous snapshot if
+   * release callbacks throw.
+   *
+   * @param operation Operation name for lock errors.
+   * @param action Removal action.
+   * @returns Action result.
+   */
+  private _runRemovalTransaction<TResult>(operation: string, action: () => TResult): TResult {
+    this._assertUnlocked(operation);
+
+    const snapshot = this._cards.slice();
+    const owners = snapshot.map((card): CardOwnerSnapshot<TCard> => ({ card, owner: card.owner }));
+
+    this._locked = true;
+
+    try {
+      return action();
+    } catch (error) {
+      this._restoreSnapshot(snapshot, owners);
+      throw error;
+    } finally {
+      this._locked = false;
+    }
+  }
+
+  /**
+   * Removes a card while the collection lock is already held.
+   *
+   * @param card Card to remove.
+   */
+  private _removeCardLocked(card: TCard): void {
+    const index = this._cards.indexOf(card);
+
+    if (index === -1) {
+      throw new Error('cards-utils: card does not belong to this collection');
+    }
+
+    this._releaseCard(card);
+    this._cards.splice(index, 1);
+    this._touch();
+  }
+
+  /**
    * Restores a collection snapshot with exact membership and ownership without
    * revalidating admission rules.
    *
@@ -1460,7 +1519,13 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         try {
           setCardOwner(entry.card, entry.owner);
         } catch {
-          // Keep reconciling membership and remaining entries if a setter fails.
+          if (canAssignCardOwner(entry.card)) {
+            try {
+              setCardOwnerDirect(entry.card, entry.owner);
+            } catch {
+              // Keep reconciling remaining entries if direct restoration fails.
+            }
+          }
         }
       }
 

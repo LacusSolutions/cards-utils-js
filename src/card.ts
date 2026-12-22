@@ -482,3 +482,41 @@ export function setCardOwner(card: CardLike, owner: unknown): void {
     ownedCard.assignOwner(owner);
   }
 }
+
+/**
+ * Internal helper writing a card's owner without invoking public
+ * `assignOwner`/`clearOwner` methods, for rollback recovery after a custom
+ * setter fails.
+ *
+ * @param card Card instance.
+ * @param owner Exact owner value, or `undefined` to clear ownership.
+ */
+export function setCardOwnerDirect(card: CardLike, owner: unknown): void {
+  const descriptor = Object.getOwnPropertyDescriptor(card, '_owner');
+
+  if (descriptor === undefined) {
+    if (!Object.isExtensible(card)) {
+      throw new TypeError('cards-utils: card ownership cannot be restored');
+    }
+
+    Object.defineProperty(card, '_owner', {
+      configurable: true,
+      enumerable: true,
+      value: owner,
+      writable: true,
+    });
+
+    return;
+  }
+
+  if (descriptor.writable !== true && descriptor.configurable !== true) {
+    throw new TypeError('cards-utils: card ownership cannot be restored');
+  }
+
+  Object.defineProperty(card, '_owner', {
+    configurable: descriptor.configurable,
+    enumerable: descriptor.enumerable,
+    value: owner,
+    writable: descriptor.writable,
+  });
+}

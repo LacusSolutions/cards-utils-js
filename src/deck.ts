@@ -786,20 +786,25 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
         }
       }
 
-      for (let index = 0; index < total; index += 1) {
-        this._collection.removeAt(0);
-      }
-
       let completed = 0;
+      let recipientStarted = false;
 
       try {
+        for (let index = 0; index < total; index += 1) {
+          this._collection.removeAt(0);
+        }
+
+        recipientStarted = true;
+
         for (let index = 0; index < recipients.length; index += 1) {
           recipients[index].addMany(hands[index]);
           completed += 1;
         }
       } catch (error) {
-        for (let index = 0; index <= completed && index < recipients.length; index += 1) {
-          this._rollbackRecipient(recipients[index], hands[index]);
+        if (recipientStarted) {
+          for (let index = 0; index <= completed && index < recipients.length; index += 1) {
+            this._rollbackRecipient(recipients[index], hands[index]);
+          }
         }
 
         restoreCollectionSnapshot(this._collection, previousCards, previousOwners);

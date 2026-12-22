@@ -1005,6 +1005,80 @@ describe('CardCollection', () => {
       expect(third.size).toBe(0);
     });
 
+    it('restores source state when a later card release fails during transfer', () => {
+      const source = new CardCollection({ owner: 'alice' });
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+      const target = new CardCollection();
+
+      source.addMany([first, second]);
+      second.clearOwner = (): Card<string, string> => {
+        throw new Error('release failed');
+      };
+
+      expect(() => source.transferTo(target, [first, second])).toThrow('release failed');
+      expect(source.toArray()).toEqual([first, second]);
+      expect(first.owner).toBe('alice');
+      expect(second.owner).toBe('alice');
+      expect(target.size).toBe(0);
+      expect(() => new CardCollection().add(first)).toThrow(
+        'already belongs to another collection',
+      );
+      expect(() => new CardCollection().add(second)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
+    it('guards removal storage commits against reentrant clearOwner callbacks', () => {
+      const collection = new CardCollection({ owner: 'alice' });
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+
+      collection.addMany([first, second]);
+      second.clearOwner = (): Card<string, string> => {
+        collection.remove(first);
+
+        return second;
+      };
+
+      expect(() => collection.remove(second)).toThrow('locked');
+      expect(collection.toArray()).toEqual([first, second]);
+      expect(first.owner).toBe('alice');
+      expect(second.owner).toBe('alice');
+      expect(() => collection.removeAt(1)).toThrow('locked');
+      expect(collection.toArray()).toEqual([first, second]);
+      expect(first.owner).toBe('alice');
+      expect(second.owner).toBe('alice');
+      expect(() => new CardCollection().add(first)).toThrow(
+        'already belongs to another collection',
+      );
+      expect(() => new CardCollection().add(second)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
+    it('restores all cards when a removeWhere release callback throws', () => {
+      const collection = new CardCollection({ owner: 'alice' });
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+
+      collection.addMany([first, second]);
+      second.clearOwner = (): Card<string, string> => {
+        throw new Error('release failed');
+      };
+
+      expect(() => collection.removeWhere(() => true)).toThrow('release failed');
+      expect(collection.toArray()).toEqual([first, second]);
+      expect(first.owner).toBe('alice');
+      expect(second.owner).toBe('alice');
+      expect(() => new CardCollection().add(first)).toThrow(
+        'already belongs to another collection',
+      );
+      expect(() => new CardCollection().add(second)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
     it('does not mutate source when the target rejects cards', () => {
       const source = new CardCollection();
       const target = new CardCollection({ validator: (): boolean => false });
