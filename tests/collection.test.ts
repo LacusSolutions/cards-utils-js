@@ -219,6 +219,63 @@ describe('CardCollection', () => {
       expect(() => collection.addMany([{} as unknown as Card])).toThrow(TypeError);
     });
 
+    it('keeps add and insert batches atomic when membership cannot be attached', () => {
+      const collection = new CardCollection({ owner: 'alice' });
+      const first = card('hearts', 'A');
+      const blocked = Object.preventExtensions(card('spades', 'K'));
+
+      expect(() => collection.addMany([first, blocked])).toThrow(TypeError);
+      expect(collection.size).toBe(0);
+      expect(first.owner).toBeUndefined();
+      expect(blocked.owner).toBeUndefined();
+
+      const existing = card('clubs', '2');
+
+      collection.add(existing);
+      expect(() => collection.insertMany(0, [first, blocked])).toThrow(TypeError);
+      expect(collection.toArray()).toEqual([existing]);
+      expect(first.owner).toBeUndefined();
+      expect(collection.canAddMany([first, blocked])).toBe(false);
+    });
+
+    it('rejects cards moved to another collection by a validator before commit', () => {
+      const target = new CardCollection();
+      const item = card('hearts', 'A');
+      let moved = false;
+      const source = new CardCollection({
+        validator: (candidate): boolean => {
+          if (!moved) {
+            moved = true;
+            target.add(candidate);
+          }
+
+          return true;
+        },
+      });
+
+      expect(() => source.add(item)).toThrow(Error);
+      expect(source.size).toBe(0);
+      expect(target.toArray()).toEqual([item]);
+    });
+
+    it('rejects reentrant additions during validation without duplicating cards', () => {
+      let entered = false;
+      const item = card('hearts', 'A');
+      const collection = new CardCollection<Card<string, string>>({
+        validator: (candidate): boolean => {
+          if (!entered) {
+            entered = true;
+            collection.add(candidate);
+          }
+
+          return true;
+        },
+      });
+
+      expect(() => collection.add(item)).toThrow(Error);
+      expect(collection.toArray()).toEqual([item]);
+    });
+
     it('canAdd checks a single card', () => {
       const collection = new CardCollection();
 
@@ -307,6 +364,27 @@ describe('CardCollection', () => {
       expect(collection.removeWhere((item) => item.value === '4')).toEqual([fifth]);
       expect(fifth.owner).toBeUndefined();
       expect(collection.toArray()).toEqual([fourth]);
+    });
+
+    it('rejects structural mutations from removeWhere predicates without stale writes', () => {
+      const source = new CardCollection();
+      const target = new CardCollection();
+      const moved = card('hearts', 'A');
+      const kept = card('spades', 'K');
+
+      source.addMany([moved, kept]);
+
+      expect(() =>
+        source.removeWhere((item): boolean => {
+          if (item === moved) {
+            source.transferTo(target, moved);
+          }
+
+          return false;
+        }),
+      ).toThrow(Error);
+      expect(source.toArray()).toEqual([kept]);
+      expect(target.toArray()).toEqual([moved]);
     });
 
     it('clears ownership and cards on clear', () => {
@@ -477,6 +555,40 @@ describe('CardCollection', () => {
       ).toThrow(TypeError);
     });
 
+    it('rejects structural mutations from sort comparators without restoring stale cards', () => {
+      const collection = new CardCollection({
+        cards: [card('hearts', 'A'), card('spades', 'K')],
+      });
+      let firstComparison = true;
+
+      expect(() =>
+        collection.sort((): number => {
+          if (firstComparison) {
+            firstComparison = false;
+            collection.clear();
+          }
+
+          return 0;
+        }),
+      ).toThrow(Error);
+      expect(collection.size).toBe(0);
+    });
+
+    it('rejects structural mutations from shuffle random sources before swapping', () => {
+      const cards = [card('hearts', 'A'), card('spades', 'K'), card('clubs', '2')];
+      const collection = new CardCollection<Card<string, string>>({
+        cards,
+        random: (): number => {
+          collection.clear();
+
+          return 0.5;
+        },
+      });
+
+      expect(() => collection.shuffle()).toThrow(Error);
+      expect(collection.size).toBe(0);
+    });
+
     it('reverses and cuts cards while validating cut positions', () => {
       const collection = new CardCollection({ cards: makeThree() });
 
@@ -612,6 +724,25 @@ describe('CardCollection', () => {
       expect(source.has(movedCard)).toBe(false);
     });
 
+    it('restores source order, membership, and ownership when destination addition fails', () => {
+      const owner = { name: 'alice' };
+      const source = new CardCollection({ owner });
+      const target = new CardCollection({
+        validator: (item): boolean => item.owner === owner,
+      });
+      const cards = makeThree();
+
+      source.addMany(cards);
+
+      expect(() => source.transferTo(target, [cards[0], cards[1]])).toThrow(Error);
+      expect(source.toArray()).toEqual(cards);
+      expect(source.owner).toBe(owner);
+      expect(cards[0].owner).toBe(owner);
+      expect(cards[1].owner).toBe(owner);
+      expect(cards[2].owner).toBe(owner);
+      expect(target.size).toBe(0);
+    });
+
     it('does not mutate source when the target rejects cards', () => {
       const source = new CardCollection();
       const target = new CardCollection({ validator: (): boolean => false });
@@ -660,6 +791,38 @@ describe('CardCollection', () => {
 
       clone.get(0).assignOwner('bob');
       expect(original.get(0).owner).toBe('alice');
+    });
+
+    it('preserves individual card owners and collection owner when preserveOwner is true', () => {
+      const collection = new CardCollection({ owner: 'alice' });
+      const owned = card('hearts', 'A');
+      const manual = card('spades', 'K');
+
+      collection.addMany([owned, manual]);
+      manual.assignOwner('bob');
+
+      const preserved = collection.clone({ preserveOwner: true });
+
+      expect(preserved.owner).toBe('alice');
+      expect(preserved.get(0).owner).toBe('alice');
+      expect(preserved.get(1).owner).toBe('bob');
+
+      const dropped = collection.clone();
+
+      expect(dropped.owner).toBeUndefined();
+      expect(dropped.get(0).owner).toBeUndefined();
+      expect(dropped.get(1).owner).toBeUndefined();
+
+      const unowned = new CardCollection();
+      const item = card('clubs', '2');
+
+      unowned.add(item);
+      item.assignOwner('carol');
+
+      const unownedClone = unowned.clone({ preserveOwner: true });
+
+      expect(unownedClone.owner).toBeUndefined();
+      expect(unownedClone.get(0).owner).toBe('carol');
     });
 
     it('can preserve ids and owners when cloning', () => {

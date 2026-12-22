@@ -210,6 +210,24 @@ describe('Deck', () => {
       expect(other.size).toBe(0);
       expect(rejecting.size).toBe(0);
     });
+
+    it('restores the deck and recipients when a recipient fails after ownership release', () => {
+      const table = { name: 'table' };
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+      const deck = new Deck({ cards: [first, second], owner: table });
+      const alice = new CardCollection();
+      const bob = new CardCollection({
+        validator: (item): boolean => item.owner === table,
+      });
+
+      expect(() => deck.deal(1, [alice, bob])).toThrow(Error);
+      expect(deck.toArray()).toEqual([first, second]);
+      expect(first.owner).toBe(table);
+      expect(second.owner).toBe(table);
+      expect(alice.size).toBe(0);
+      expect(bob.size).toBe(0);
+    });
   });
 
   describe('when resetting', () => {
@@ -234,6 +252,34 @@ describe('Deck', () => {
       deck.reset();
       expect(deck.get(0).value).toBe('A-2');
       expect(deck.size).toBe(1);
+    });
+
+    it('restores the previous deck when replacement cards are rejected', () => {
+      let generation = 0;
+      const deck = new Deck({
+        owner: 'table',
+        factory: (): Array<Card<string, string>> => {
+          generation += 1;
+
+          if (generation === 1) {
+            return [
+              new Card({ symbol: 'hearts', value: 'A', id: 'a' }),
+              new Card({ symbol: 'spades', value: 'K', id: 'k' }),
+            ];
+          }
+
+          return [
+            new Card({ symbol: 'clubs', value: '2', id: 'duplicate' }),
+            new Card({ symbol: 'diamonds', value: '3', id: 'duplicate' }),
+          ];
+        },
+      });
+      const original = deck.toArray();
+
+      expect(() => deck.reset()).toThrow(Error);
+      expect(deck.toArray()).toEqual(original);
+      expect(original.every((item): boolean => item.owner === 'table')).toBe(true);
+      expect(deck.size).toBe(2);
     });
 
     it('rejects a factory that stops returning an array', () => {
@@ -278,6 +324,24 @@ describe('Deck', () => {
       expect(preserved.owner).toBe('alice');
       expect(preserved.get(0).owner).toBe('alice');
       expect(() => original.clone(null as unknown as Record<string, boolean>)).toThrow(TypeError);
+    });
+
+    it('preserves individual card owners when cloning with preserveOwner', () => {
+      const deck = new Deck({ cards: [card('hearts', 'A'), card('spades', 'K')], owner: 'alice' });
+
+      deck.get(1).assignOwner('bob');
+
+      const preserved = deck.clone({ preserveOwner: true });
+
+      expect(preserved.owner).toBe('alice');
+      expect(preserved.get(0).owner).toBe('alice');
+      expect(preserved.get(1).owner).toBe('bob');
+
+      const dropped = deck.clone();
+
+      expect(dropped.owner).toBeUndefined();
+      expect(dropped.get(0).owner).toBeUndefined();
+      expect(dropped.get(1).owner).toBeUndefined();
     });
 
     it('round-trips through fromJSON and validates input', () => {

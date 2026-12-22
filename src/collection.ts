@@ -1,11 +1,14 @@
 import {
   type AnyCard,
   attachCardToCollection,
+  canAssignCardOwner,
+  canAttachCardToCollection,
   Card,
   type CardCloneOptions,
   type CardData,
   detachCardFromCollection,
   getCardCollection,
+  setCardOwner,
 } from './card';
 import { isFiniteNumber, isInteger, isNonEmptyString, isObject, sameValueZero } from './utils';
 
@@ -158,6 +161,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
   protected _validator: CardValidator<TCard> | undefined;
 
+  private _version: number;
+
   /**
    * Creates a collection.
    *
@@ -169,6 +174,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     }
 
     this._cards = [];
+    this._version = 0;
     this._owner = options.owner;
     this._duplicatePolicy = this._resolveDuplicatePolicy(options.duplicatePolicy);
     this._areEquivalent = this._resolveEquivalence(options.areEquivalent);
@@ -451,6 +457,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       return false;
     }
 
+    const version = this._version;
     const planned = this._cards.slice();
 
     for (const card of cards) {
@@ -464,11 +471,27 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         return false;
       }
 
+      if (!canAttachCardToCollection(incoming)) {
+        return false;
+      }
+
+      if (this._owner !== undefined && !canAssignCardOwner(incoming)) {
+        return false;
+      }
+
       if (this._validator !== undefined && !this._validator(incoming)) {
         return false;
       }
 
+      if (this._version !== version) {
+        return false;
+      }
+
       if (this._findDuplicate(incoming, planned) !== undefined) {
+        return false;
+      }
+
+      if (this._version !== version) {
         return false;
       }
 
@@ -499,15 +522,25 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       throw new TypeError('cards-utils: cards must be an array');
     }
 
+    const version = this._version;
     const planned = this._cards.slice();
 
     for (const card of cards) {
       this._assertCardCanJoin(card, planned);
+      this._assertUnmodified(version, 'card addition validation');
       planned.push(card);
     }
 
     for (const card of cards) {
-      this._commitAdd(card);
+      this._assertCardCommutable(card);
+    }
+
+    if (cards.length > 0) {
+      for (const card of cards) {
+        this._commitAdd(card);
+      }
+
+      this._touch();
     }
 
     return this;
@@ -538,19 +571,29 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
     this._assertIndex(index, true);
 
+    const version = this._version;
     const planned = this._cards.slice();
 
     for (const card of cards) {
       this._assertCardCanJoin(card, planned);
+      this._assertUnmodified(version, 'card insertion validation');
       planned.push(card);
     }
 
-    for (let cardIndex = 0; cardIndex < cards.length; cardIndex += 1) {
-      const card = cards[cardIndex];
+    for (const card of cards) {
+      this._assertCardCommutable(card);
+    }
 
-      this._claimCard(card);
-      attachCardToCollection(card, this);
-      this._cards.splice(index + cardIndex, 0, card);
+    if (cards.length > 0) {
+      for (let cardIndex = 0; cardIndex < cards.length; cardIndex += 1) {
+        const card = cards[cardIndex];
+
+        this._claimCard(card);
+        attachCardToCollection(card, this);
+        this._cards.splice(index + cardIndex, 0, card);
+      }
+
+      this._touch();
     }
 
     return this;
@@ -571,6 +614,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
     this._cards.splice(index, 1);
     this._releaseCard(card);
+    this._touch();
 
     return card;
   }
@@ -603,6 +647,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     const removed = this._cards.splice(index, 1)[0];
 
     this._releaseCard(removed);
+    this._touch();
 
     return removed;
   }
@@ -616,13 +661,18 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   public removeWhere(predicate: CardPredicate<TCard>): TCard[] {
     this._assertFunction(predicate, 'predicate');
 
+    const version = this._version;
+    const snapshot = this._cards.slice();
     const kept: TCard[] = [];
     const removed: TCard[] = [];
 
-    for (let index = 0; index < this._cards.length; index += 1) {
-      const card = this._cards[index];
+    for (let index = 0; index < snapshot.length; index += 1) {
+      const card = snapshot[index];
+      const matches = predicate(card, index);
 
-      if (predicate(card, index)) {
+      this._assertUnmodified(version, 'removeWhere');
+
+      if (matches) {
         removed.push(card);
       } else {
         kept.push(card);
@@ -633,6 +683,10 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
     for (const card of removed) {
       this._releaseCard(card);
+    }
+
+    if (removed.length > 0) {
+      this._touch();
     }
 
     return removed;
@@ -660,6 +714,10 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       card.clearOwner();
     }
 
+    if (list.length > 0) {
+      this._touch();
+    }
+
     return list;
   }
 
@@ -674,6 +732,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     }
 
     this._cards = [];
+    this._touch();
 
     return this;
   }
@@ -697,6 +756,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       this._claimCard(card);
     }
 
+    this._touch();
+
     return this;
   }
 
@@ -718,6 +779,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       }
     }
 
+    this._touch();
+
     return this;
   }
 
@@ -734,10 +797,12 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       return this;
     }
 
+    const version = this._version;
     const randoms: number[] = [];
 
     for (let index = 0; index < length - 1; index += 1) {
       randoms.push(this._nextRandom());
+      this._assertUnmodified(version, 'shuffle');
     }
 
     for (let index = length - 1; index > 0; index -= 1) {
@@ -747,6 +812,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       this._cards[index] = this._cards[swapIndex];
       this._cards[swapIndex] = current;
     }
+
+    this._touch();
 
     return this;
   }
@@ -768,7 +835,12 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       throw new TypeError('cards-utils: a comparator function is required to sort cards');
     }
 
-    this._cards = this._stableSort(this._cards.slice(), compare);
+    const version = this._version;
+    const sorted = this._stableSort(this._cards.slice(), compare);
+
+    this._assertUnmodified(version, 'sort');
+    this._cards = sorted;
+    this._touch();
 
     return this;
   }
@@ -780,6 +852,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    */
   public reverse(): this {
     this._cards.reverse();
+    this._touch();
 
     return this;
   }
@@ -804,6 +877,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     }
 
     this._cards = this._cards.slice(position).concat(this._cards.slice(0, position));
+    this._touch();
 
     return this;
   }
@@ -902,15 +976,32 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
     this._assertListBelongsToCollection(list);
 
+    const version = this._version;
+
     if (!target.canAddMany(list)) {
       throw new Error('cards-utils: target collection cannot accept the transferred cards');
+    }
+
+    this._assertUnmodified(version, 'transfer preflight');
+
+    const owners: Array<{ card: TCard; owner: unknown }> = [];
+    const previousCards = this._cards.slice();
+
+    for (const card of list) {
+      owners.push({ card, owner: card.owner });
     }
 
     for (const card of list) {
       this.remove(card);
     }
 
-    target.addMany(list);
+    try {
+      target.addMany(list);
+    } catch (error) {
+      this._rollbackReceiver(target, list);
+      this._restoreSource(previousCards, owners);
+      throw error;
+    }
 
     return list.slice();
   }
@@ -930,12 +1021,14 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     const preserveId = options.preserveId === true;
     const preserveOwner = options.preserveOwner === true;
     const clonedCards: TCard[] = [];
+    const cardOwners: unknown[] = [];
     const cardCloneOptions: CardCloneOptions = {
       preserveId,
       preserveOwner: false,
     };
 
     for (const card of this._cards) {
+      cardOwners.push(card.owner);
       clonedCards.push(card.clone(cardCloneOptions) as unknown as TCard);
     }
 
@@ -952,7 +1045,15 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       collectionOptions.owner = this._owner;
     }
 
-    return new CardCollection<TCard, TOwner>(collectionOptions);
+    const clone = new CardCollection<TCard, TOwner>(collectionOptions);
+
+    if (preserveOwner) {
+      for (let index = 0; index < clonedCards.length; index += 1) {
+        setCardOwner(clonedCards[index], cardOwners[index]);
+      }
+    }
+
+    return clone;
   }
 
   /**
@@ -1096,6 +1197,14 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       throw new Error('cards-utils: card already belongs to another collection');
     }
 
+    if (!canAttachCardToCollection(card)) {
+      throw new TypeError('cards-utils: card cannot track collection membership');
+    }
+
+    if (this._owner !== undefined && !canAssignCardOwner(card)) {
+      throw new TypeError('cards-utils: card cannot accept collection ownership');
+    }
+
     if (this._validator !== undefined && !this._validator(card)) {
       throw new Error('cards-utils: card was rejected by the collection validator');
     }
@@ -1103,6 +1212,109 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     if (this._findDuplicate(card, against) !== undefined) {
       throw new Error('cards-utils: card violates the collection duplicate policy');
     }
+  }
+
+  /**
+   * Increments the internal state version.
+   */
+  private _touch(): void {
+    this._version += 1;
+  }
+
+  /**
+   * Rejects stale commits when a callback mutated the collection.
+   *
+   * @param version Version captured before the callback ran.
+   * @param operation Operation name for the error message.
+   */
+  private _assertUnmodified(version: number, operation: string): void {
+    if (this._version !== version) {
+      throw new Error(`cards-utils: collection was modified during ${operation}`);
+    }
+  }
+
+  /**
+   * Rechecks membership and writability immediately before committing a card.
+   *
+   * @param card Card about to be committed.
+   */
+  private _assertCardCommutable(card: TCard): void {
+    if (!(card instanceof Card)) {
+      throw new TypeError('cards-utils: cards must be Card instances');
+    }
+
+    const currentCollection = getCardCollection(card);
+
+    if (currentCollection !== undefined && currentCollection !== (this as unknown as object)) {
+      throw new Error('cards-utils: card already belongs to another collection');
+    }
+
+    if (currentCollection === (this as unknown as object) || this._cards.indexOf(card) !== -1) {
+      throw new Error('cards-utils: the same card instance cannot be added twice to a collection');
+    }
+
+    if (!canAttachCardToCollection(card)) {
+      throw new TypeError('cards-utils: card cannot track collection membership');
+    }
+
+    if (this._owner !== undefined && !canAssignCardOwner(card)) {
+      throw new TypeError('cards-utils: card cannot accept collection ownership');
+    }
+  }
+
+  /**
+   * Attempts to remove cards that a receiver may have accepted before failure.
+   *
+   * @param receiver Target receiver.
+   * @param cards Cards to roll back.
+   */
+  private _rollbackReceiver(receiver: CardReceiver<TCard>, cards: readonly TCard[]): void {
+    if (receiver instanceof CardCollection) {
+      const collection = receiver as CardCollection<TCard, unknown>;
+
+      for (let index = cards.length - 1; index >= 0; index -= 1) {
+        if (collection.has(cards[index])) {
+          collection.remove(cards[index]);
+        }
+      }
+
+      return;
+    }
+
+    const removable = receiver as unknown as {
+      has?: (card: TCard) => boolean;
+      remove?: (card: TCard) => unknown;
+    };
+
+    if (typeof removable.remove === 'function') {
+      for (let index = cards.length - 1; index >= 0; index -= 1) {
+        const card = cards[index];
+
+        if (typeof removable.has !== 'function' || removable.has(card)) {
+          removable.remove(card);
+        }
+      }
+    }
+  }
+
+  /**
+   * Restores a collection snapshot with exact membership and ownership.
+   *
+   * @param snapshot Cards in their original order.
+   * @param owners Saved ownership entries for moved cards.
+   */
+  private _restoreSource(
+    snapshot: readonly TCard[],
+    owners: ReadonlyArray<{ card: TCard; owner: unknown }>,
+  ): void {
+    this._cards = snapshot.slice();
+
+    for (const entry of owners) {
+      setCardOwner(entry.card, entry.owner);
+      attachCardToCollection(entry.card, this);
+    }
+
+    this._touch();
   }
 
   /**

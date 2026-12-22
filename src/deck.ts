@@ -1,4 +1,4 @@
-import { type AnyCard, Card, type CardData } from './card';
+import { type AnyCard, Card, type CardData, setCardOwner } from './card';
 import {
   type CardCallback,
   CardCollection,
@@ -721,7 +721,12 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
     }
 
     const dealtCards = this._collection.toArray().slice(0, total);
+    const dealtOwners: unknown[] = [];
     const hands: TCard[][] = recipients.map((): TCard[] => []);
+
+    for (const card of dealtCards) {
+      dealtOwners.push(card.owner);
+    }
 
     if (countPerRecipient > 0) {
       if (strategy === 'round-robin') {
@@ -749,8 +754,29 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       this._collection.removeAt(0);
     }
 
-    for (let index = 0; index < recipients.length; index += 1) {
-      recipients[index].addMany(hands[index]);
+    let completed = 0;
+
+    try {
+      for (let index = 0; index < recipients.length; index += 1) {
+        recipients[index].addMany(hands[index]);
+        completed += 1;
+      }
+    } catch (error) {
+      for (let index = 0; index <= completed && index < recipients.length; index += 1) {
+        this._rollbackRecipient(recipients[index], hands[index]);
+      }
+
+      for (let index = 0; index < dealtCards.length; index += 1) {
+        setCardOwner(dealtCards[index], dealtOwners[index]);
+      }
+
+      this._collection.insertMany(0, dealtCards);
+
+      for (let index = 0; index < dealtCards.length; index += 1) {
+        setCardOwner(dealtCards[index], dealtOwners[index]);
+      }
+
+      throw error;
     }
 
     return hands;
@@ -778,20 +804,45 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This deck for chaining.
    */
   public reset(): this {
-    let nextCards: readonly TCard[] = [];
+    if (this._factory === undefined) {
+      this._collection.clear();
 
-    if (this._factory !== undefined) {
-      const generated = this._factory();
+      return this;
+    }
 
-      if (!Array.isArray(generated)) {
-        throw new TypeError('cards-utils: deck factory must return an array of cards');
-      }
+    const generated = this._factory();
 
-      nextCards = generated;
+    if (!Array.isArray(generated)) {
+      throw new TypeError('cards-utils: deck factory must return an array of cards');
+    }
+
+    const nextCards = generated as TCard[];
+    const previousCards = this._collection.toArray();
+    const previousOwners: unknown[] = [];
+
+    for (const card of previousCards) {
+      previousOwners.push(card.owner);
     }
 
     this._collection.clear();
-    this._collection.addMany(nextCards as TCard[]);
+
+    try {
+      this._collection.addMany(nextCards);
+    } catch (error) {
+      this._collection.clear();
+
+      for (let index = 0; index < previousCards.length; index += 1) {
+        setCardOwner(previousCards[index], previousOwners[index]);
+      }
+
+      this._collection.addMany(previousCards);
+
+      for (let index = 0; index < previousCards.length; index += 1) {
+        setCardOwner(previousCards[index], previousOwners[index]);
+      }
+
+      throw error;
+    }
 
     return this;
   }
@@ -811,9 +862,11 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
     const preserveId = options.preserveId === true;
     const preserveOwner = options.preserveOwner === true;
     const clonedCards: TCard[] = [];
+    const cardOwners: unknown[] = [];
     const currentCards = this._collection.toArray();
 
     for (const card of currentCards) {
+      cardOwners.push(card.owner);
       clonedCards.push(
         card.clone({
           preserveId,
@@ -836,7 +889,50 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       deckOptions.owner = this._collection.owner;
     }
 
-    return new Deck<TCard, TOwner>(deckOptions);
+    const clone = new Deck<TCard, TOwner>(deckOptions);
+
+    if (preserveOwner) {
+      for (let index = 0; index < clonedCards.length; index += 1) {
+        setCardOwner(clonedCards[index], cardOwners[index]);
+      }
+    }
+
+    return clone;
+  }
+
+  /**
+   * Attempts to remove cards that a recipient may have accepted before failure.
+   *
+   * @param recipient Target receiver.
+   * @param cards Cards to roll back.
+   */
+  private _rollbackRecipient(recipient: CardReceiver<TCard>, cards: readonly TCard[]): void {
+    if (recipient instanceof CardCollection) {
+      const collection = recipient as CardCollection<TCard, unknown>;
+
+      for (let index = cards.length - 1; index >= 0; index -= 1) {
+        if (collection.has(cards[index])) {
+          collection.remove(cards[index]);
+        }
+      }
+
+      return;
+    }
+
+    const removable = recipient as unknown as {
+      has?: (card: TCard) => boolean;
+      remove?: (card: TCard) => unknown;
+    };
+
+    if (typeof removable.remove === 'function') {
+      for (let index = cards.length - 1; index >= 0; index -= 1) {
+        const card = cards[index];
+
+        if (typeof removable.has !== 'function' || removable.has(card)) {
+          removable.remove(card);
+        }
+      }
+    }
   }
 
   /**
