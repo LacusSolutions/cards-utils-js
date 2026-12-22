@@ -1,7 +1,7 @@
 {
   "name": "cards-utils",
   "version": "0.1.0",
-  "description": "A utilities kit for dealing with cards operations.",
+  "description": "Zero-dependency TypeScript library for generic cards, collections, decks, and deck presets.",
   "license": "MIT",
   "author": {
     "name": "Julio L. Muller",
@@ -9,9 +9,14 @@
     "url": "https://juliolmuller.com"
   },
   "keywords": [
+    "card",
+    "card-game",
+    "card-library",
     "cards",
-    "playing-cards",
     "deck",
+    "playing-cards",
+    "trading-card",
+    "typescript",
     "utility"
   ],
   "repository": {
