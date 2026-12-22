@@ -12,6 +12,10 @@ function card(symbol: string, value: string, id?: string): Card<string, string> 
   return new Card<string, string>({ symbol, value, id });
 }
 
+const originalCardOwnerGetter = Object.getOwnPropertyDescriptor(Card.prototype, 'owner')?.get as (
+  this: Card,
+) => unknown;
+
 function makeThree(): Array<Card<string, string>> {
   return [card('hearts', 'A'), card('spades', 'K'), card('hearts', '2')];
 }
@@ -1055,6 +1059,125 @@ describe('CardCollection', () => {
       expect(() => new CardCollection().add(second)).toThrow(
         'already belongs to another collection',
       );
+    });
+
+    it('locks before reading owner snapshots during removal', () => {
+      const collection = new CardCollection();
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+
+      collection.addMany([first, second]);
+
+      let reversed = false;
+
+      Object.defineProperty(first, 'owner', {
+        configurable: true,
+        get(this: Card): unknown {
+          if (!reversed) {
+            reversed = true;
+            collection.reverse();
+          }
+
+          return originalCardOwnerGetter.call(this);
+        },
+      });
+
+      expect(() => collection.remove(second)).toThrow('locked');
+      expect(collection.toArray()).toEqual([first, second]);
+      expect(first.owner).toBeUndefined();
+      expect(second.owner).toBeUndefined();
+      expect(() => new CardCollection().add(first)).toThrow(
+        'already belongs to another collection',
+      );
+      expect(() => new CardCollection().add(second)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
+    it('locks the source before reading owner snapshots during transfer', () => {
+      const source = new CardCollection();
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+      const target = new CardCollection();
+
+      source.addMany([first, second]);
+
+      let reversed = false;
+
+      Object.defineProperty(first, 'owner', {
+        configurable: true,
+        get(this: Card): unknown {
+          if (!reversed) {
+            reversed = true;
+            source.reverse();
+          }
+
+          return originalCardOwnerGetter.call(this);
+        },
+      });
+
+      expect(() => source.transferTo(target, second)).toThrow('locked');
+      expect(source.toArray()).toEqual([first, second]);
+      expect(target.size).toBe(0);
+    });
+
+    it('contains owner getter errors during removal rollback', () => {
+      const collection = new CardCollection({ owner: 'alice' });
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+
+      collection.addMany([first, second]);
+
+      let ownerGetterFailures = 0;
+
+      Object.defineProperty(second, 'owner', {
+        configurable: true,
+        get(this: Card): unknown {
+          if (ownerGetterFailures > 0) {
+            ownerGetterFailures -= 1;
+            throw new Error('owner getter failed');
+          }
+
+          return originalCardOwnerGetter.call(this);
+        },
+      });
+
+      second.clearOwner = (): Card<string, string> => {
+        ownerGetterFailures = 2;
+        throw new Error('release failed');
+      };
+
+      expect(() => collection.discard([first, second])).toThrow('release failed');
+      expect(collection.toArray()).toEqual([first, second]);
+      expect(first.owner).toBe('alice');
+      expect(second.owner).toBe('alice');
+      expect(ownerGetterFailures).toBe(0);
+      expect(() => new CardCollection().add(first)).toThrow(
+        'already belongs to another collection',
+      );
+      expect(() => new CardCollection().add(second)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
+    it('verifies owner restoration when a custom setter returns without effect', () => {
+      const collection = new CardCollection({ owner: 'alice' });
+      const item = card('hearts', 'A');
+
+      collection.addMany([item]);
+
+      const originalClearOwner = item.clearOwner.bind(item);
+
+      item.clearOwner = (): Card<string, string> => {
+        originalClearOwner();
+        throw new Error('release failed');
+      };
+      item.assignOwner = (): Card<string, string> => item;
+
+      expect(() => collection.remove(item)).toThrow('release failed');
+      expect(collection.toArray()).toEqual([item]);
+      expect(item.owner).toBe('alice');
+      expect(() => new CardCollection().add(item)).toThrow('already belongs to another collection');
     });
 
     it('restores all cards when a removeWhere release callback throws', () => {

@@ -1086,15 +1086,16 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     this._assertListBelongsToCollection(list);
 
     const version = this._version;
-    const previousCards = this._cards.slice();
-    const previousOwners = previousCards.map((card): CardOwnerSnapshot<TCard> => ({
-      card,
-      owner: card.owner,
-    }));
 
     this._locked = true;
 
     try {
+      const previousCards = this._cards.slice();
+      const previousOwners = previousCards.map((card): CardOwnerSnapshot<TCard> => ({
+        card,
+        owner: card.owner,
+      }));
+
       if (!target.canAddMany(list)) {
         throw new Error('cards-utils: target collection cannot accept the transferred cards');
       }
@@ -1440,17 +1441,21 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    */
   private _runRemovalTransaction<TResult>(operation: string, action: () => TResult): TResult {
     this._assertUnlocked(operation);
-
-    const snapshot = this._cards.slice();
-    const owners = snapshot.map((card): CardOwnerSnapshot<TCard> => ({ card, owner: card.owner }));
-
     this._locked = true;
 
     try {
-      return action();
-    } catch (error) {
-      this._restoreSnapshot(snapshot, owners);
-      throw error;
+      const snapshot = this._cards.slice();
+      const owners = snapshot.map((card): CardOwnerSnapshot<TCard> => ({
+        card,
+        owner: card.owner,
+      }));
+
+      try {
+        return action();
+      } catch (error) {
+        this._restoreSnapshot(snapshot, owners);
+        throw error;
+      }
     } finally {
       this._locked = false;
     }
@@ -1515,16 +1520,34 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         continue;
       }
 
-      if (!sameValue(entry.card.owner, entry.owner)) {
+      let needsOwnerRestore: boolean;
+
+      try {
+        needsOwnerRestore = !sameValue(entry.card.owner, entry.owner);
+      } catch {
+        needsOwnerRestore = true;
+      }
+
+      if (needsOwnerRestore) {
         try {
           setCardOwner(entry.card, entry.owner);
         } catch {
-          if (canAssignCardOwner(entry.card)) {
-            try {
-              setCardOwnerDirect(entry.card, entry.owner);
-            } catch {
-              // Keep reconciling remaining entries if direct restoration fails.
-            }
+          // Fall through to verification/direct restoration below.
+        }
+
+        let ownerRestored: boolean;
+
+        try {
+          ownerRestored = sameValue(entry.card.owner, entry.owner);
+        } catch {
+          ownerRestored = false;
+        }
+
+        if (!ownerRestored && canAssignCardOwner(entry.card)) {
+          try {
+            setCardOwnerDirect(entry.card, entry.owner);
+          } catch {
+            // Keep reconciling membership and remaining entries.
           }
         }
       }
