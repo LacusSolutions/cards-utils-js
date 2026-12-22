@@ -657,21 +657,35 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    */
   public remove(card: TCard): TCard | undefined {
     this._assertUnlocked('remove');
+    this._locked = true;
 
-    return this._runRemovalTransaction('remove', () => {
+    try {
       const index = this._cards.indexOf(card);
 
       if (index === -1) {
         return undefined;
       }
 
-      this._assertCardReleasable(card);
-      this._releaseCard(card);
-      this._cards.splice(index, 1);
-      this._touch();
+      const snapshot = this._cards.slice();
+      const owners = snapshot.map((storedCard): CardOwnerSnapshot<TCard> => ({
+        card: storedCard,
+        owner: storedCard.owner,
+      }));
 
-      return card;
-    });
+      try {
+        this._assertCardReleasable(card);
+        this._releaseCard(card);
+        this._cards.splice(index, 1);
+        this._touch();
+
+        return card;
+      } catch (error) {
+        this._restoreSnapshot(snapshot, owners);
+        throw error;
+      }
+    } finally {
+      this._locked = false;
+    }
   }
 
   /**
@@ -1501,26 +1515,26 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       }
 
       if (!membershipReadable) {
-        const cardIndex = restoredCards.indexOf(entry.card);
-
-        if (cardIndex !== -1) {
-          restoredCards.splice(cardIndex, 1);
+        if (this._cards.indexOf(entry.card) !== -1) {
+          this._restoreCardOwner(entry);
+        } else {
+          this._pruneRestoredCard(restoredCards, entry.card);
         }
 
         continue;
       }
 
       if (currentCollection !== undefined && currentCollection !== (this as unknown as object)) {
-        if (currentCollection instanceof CardCollection) {
-          const holder = currentCollection as CardCollection<TCard, unknown>;
+        try {
+          if (currentCollection instanceof CardCollection) {
+            const holder = currentCollection as CardCollection<TCard, unknown>;
 
-          try {
             if (holder.has(entry.card)) {
               holder.remove(entry.card);
             }
-          } catch {
-            // Membership remains with the holder; the card is excluded below.
           }
+        } catch {
+          // Membership remains with the holder; the card is excluded below.
         }
 
         try {
@@ -1530,10 +1544,10 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         }
 
         if (!membershipReadable) {
-          const cardIndex = restoredCards.indexOf(entry.card);
-
-          if (cardIndex !== -1) {
-            restoredCards.splice(cardIndex, 1);
+          if (this._cards.indexOf(entry.card) !== -1) {
+            this._restoreCardOwner(entry);
+          } else {
+            this._pruneRestoredCard(restoredCards, entry.card);
           }
 
           continue;
@@ -1541,64 +1555,19 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       }
 
       if (currentCollection !== undefined && currentCollection !== (this as unknown as object)) {
-        const cardIndex = restoredCards.indexOf(entry.card);
-
-        if (cardIndex !== -1) {
-          restoredCards.splice(cardIndex, 1);
-        }
-
+        this._pruneRestoredCard(restoredCards, entry.card);
         continue;
       }
 
-      let needsOwnerRestore: boolean;
-
-      try {
-        needsOwnerRestore = !sameValue(entry.card.owner, entry.owner);
-      } catch {
-        needsOwnerRestore = true;
-      }
-
-      if (needsOwnerRestore) {
-        try {
-          setCardOwner(entry.card, entry.owner);
-        } catch {
-          // Fall through to verification/direct restoration below.
-        }
-
-        let ownerRestored: boolean;
-
-        try {
-          ownerRestored = sameValue(entry.card.owner, entry.owner);
-        } catch {
-          ownerRestored = false;
-        }
-
-        let ownerWritable: boolean;
-
-        try {
-          ownerWritable = canAssignCardOwner(entry.card);
-        } catch {
-          ownerWritable = false;
-        }
-
-        if (!ownerRestored && ownerWritable) {
-          try {
-            setCardOwnerDirect(entry.card, entry.owner);
-          } catch {
-            // Keep reconciling membership and remaining entries.
-          }
-        }
-      }
+      this._restoreCardOwner(entry);
 
       let membershipAfterOwner: object | undefined;
 
       try {
         membershipAfterOwner = getCardCollection(entry.card);
       } catch {
-        const cardIndex = restoredCards.indexOf(entry.card);
-
-        if (cardIndex !== -1) {
-          restoredCards.splice(cardIndex, 1);
+        if (this._cards.indexOf(entry.card) === -1) {
+          this._pruneRestoredCard(restoredCards, entry.card);
         }
 
         continue;
@@ -1608,12 +1577,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         membershipAfterOwner !== undefined
         && membershipAfterOwner !== (this as unknown as object)
       ) {
-        const cardIndex = restoredCards.indexOf(entry.card);
-
-        if (cardIndex !== -1) {
-          restoredCards.splice(cardIndex, 1);
-        }
-
+        this._pruneRestoredCard(restoredCards, entry.card);
         continue;
       }
 
@@ -1621,12 +1585,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         try {
           attachCardToCollection(entry.card, this);
         } catch {
-          const cardIndex = restoredCards.indexOf(entry.card);
-
-          if (cardIndex !== -1) {
-            restoredCards.splice(cardIndex, 1);
-          }
-
+          this._pruneRestoredCard(restoredCards, entry.card);
           continue;
         }
       }
@@ -1656,6 +1615,69 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
     this._cards = restoredCards;
     this._touch();
+  }
+
+  /**
+   * Restores a single card owner with guarded reads and direct-write fallback.
+   *
+   * @param entry Saved owner entry.
+   */
+  private _restoreCardOwner(entry: CardOwnerSnapshot<TCard>): void {
+    let needsOwnerRestore: boolean;
+
+    try {
+      needsOwnerRestore = !sameValue(entry.card.owner, entry.owner);
+    } catch {
+      needsOwnerRestore = true;
+    }
+
+    if (!needsOwnerRestore) {
+      return;
+    }
+
+    try {
+      setCardOwner(entry.card, entry.owner);
+    } catch {
+      // Fall through to verification/direct restoration below.
+    }
+
+    let ownerRestored: boolean;
+
+    try {
+      ownerRestored = sameValue(entry.card.owner, entry.owner);
+    } catch {
+      ownerRestored = false;
+    }
+
+    let ownerWritable: boolean;
+
+    try {
+      ownerWritable = canAssignCardOwner(entry.card);
+    } catch {
+      ownerWritable = false;
+    }
+
+    if (!ownerRestored && ownerWritable) {
+      try {
+        setCardOwnerDirect(entry.card, entry.owner);
+      } catch {
+        // Keep reconciling membership and remaining entries.
+      }
+    }
+  }
+
+  /**
+   * Removes a card from the restored snapshot when it cannot remain there.
+   *
+   * @param restoredCards Cards currently scheduled for restoration.
+   * @param card Card to remove from the restored snapshot.
+   */
+  private _pruneRestoredCard(restoredCards: TCard[], card: TCard): void {
+    const cardIndex = restoredCards.indexOf(card);
+
+    if (cardIndex !== -1) {
+      restoredCards.splice(cardIndex, 1);
+    }
   }
 
   /**

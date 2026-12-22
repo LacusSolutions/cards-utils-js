@@ -1121,6 +1121,117 @@ describe('CardCollection', () => {
       expect(target.size).toBe(0);
     });
 
+    it('returns undefined for absent cards before reading stored owner snapshots', () => {
+      const collection = new CardCollection({ owner: 'alice' });
+      const stored = card('hearts', 'A');
+      const absent = card('spades', 'K');
+
+      collection.add(stored);
+      Object.defineProperty(stored, 'owner', {
+        configurable: true,
+        get(): unknown {
+          throw new Error('owner getter failed');
+        },
+      });
+
+      expect(collection.remove(absent)).toBeUndefined();
+      expect(collection.toArray()).toEqual([stored]);
+      expect(collection.has(stored)).toBe(true);
+    });
+
+    it('restores remaining cards when a holder collection proxy is revoked', () => {
+      const source = new CardCollection<Card<string, string>>();
+      const thirdTarget = new CardCollection<Card<string, string>>();
+      const item = card('hearts', 'A');
+      const other = card('spades', 'K');
+      const proxyApi = (
+        globalThis as unknown as {
+          Proxy: {
+            revocable<T extends object>(target: T, handler: object): { proxy: T; revoke(): void };
+          };
+        }
+      ).Proxy;
+      const { proxy: thirdProxy, revoke } = proxyApi.revocable(thirdTarget, {});
+      let phase = 0;
+      const target = new CardCollection<Card<string, string>>({
+        validator: (candidate): boolean => {
+          if (candidate === item) {
+            phase += 1;
+
+            if (phase === 1) {
+              return true;
+            }
+
+            thirdProxy.add(candidate);
+            revoke();
+
+            return false;
+          }
+
+          return true;
+        },
+      });
+
+      source.addMany([item, other]);
+
+      expect(() => source.transferTo(target, [item, other])).toThrow(
+        'rejected by the collection validator',
+      );
+      expect(source.toArray()).toEqual([other]);
+      expect(source.has(other)).toBe(true);
+      expect(() => new CardCollection().add(other)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
+    it('preserves still-stored cards after transient membership read failures', () => {
+      const targetCard = card('hearts', 'A');
+      let ownerReads = 0;
+      let proxyReadFailures = 0;
+      const handler = {
+        get(obj: Card<string, string>, property: PropertyKey): unknown {
+          if (property !== 'owner' && proxyReadFailures > 0) {
+            proxyReadFailures -= 1;
+            throw new Error('proxy read failed');
+          }
+
+          if (property === 'owner') {
+            ownerReads += 1;
+
+            if (ownerReads === 2) {
+              proxyReadFailures = 1;
+              throw new Error('owner getter failed');
+            }
+
+            return originalCardOwnerGetter.call(obj);
+          }
+
+          return (obj as unknown as Record<PropertyKey, unknown>)[property];
+        },
+      };
+      const proxyApi = (
+        globalThis as unknown as {
+          Proxy: {
+            revocable<T extends object>(target: T, handler: object): { proxy: T; revoke(): void };
+          };
+        }
+      ).Proxy;
+      const { proxy } = proxyApi.revocable(targetCard, handler);
+      const collection = new CardCollection<Card<string, string>>({ owner: 'alice' });
+
+      collection.add(proxy);
+      ownerReads = 0;
+      proxyReadFailures = 0;
+
+      expect(() => collection.remove(proxy)).toThrow('owner getter failed');
+      expect(collection.toArray()).toEqual([proxy]);
+      expect(collection.has(proxy)).toBe(true);
+      expect(proxy.owner).toBe('alice');
+      expect(() => new CardCollection().add(proxy)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
     it('locks before owner reads during removal preflight and index lookup', () => {
       const collection = new CardCollection({ owner: 'alice' });
       const first = card('hearts', 'A');
