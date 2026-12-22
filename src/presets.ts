@@ -808,6 +808,10 @@ export class DeckPresetRegistry {
       throw new TypeError('cards-utils: preset id must be a non-empty string');
     }
 
+    if (options !== undefined && (!isObject(options) || Array.isArray(options))) {
+      throw new TypeError('cards-utils: preset options must be an object');
+    }
+
     const entry = this._find(id);
 
     if (entry === undefined) {

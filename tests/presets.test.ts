@@ -358,6 +358,19 @@ describe('Deck presets', () => {
       expect(() => createDeckByPreset('missing')).toThrow(Error);
     });
 
+    it('validates registry options before adapting preset-specific configurations', () => {
+      expect(() => createDeckByPreset('spanish-40', null as unknown as PresetDeckOptions)).toThrow(
+        TypeError,
+      );
+      expect(() => createDeckByPreset('spanish-48', [] as unknown as PresetDeckOptions)).toThrow(
+        TypeError,
+      );
+      expect(() =>
+        deckPresets.createDeck('spanish-40', null as unknown as PresetDeckOptions),
+      ).toThrow(TypeError);
+      expect(createDeckByPreset('spanish-40', undefined).size).toBe(40);
+    });
+
     it('supports registering custom presets and rejects invalid registrations', () => {
       const registry = new DeckPresetRegistry();
       const custom = {
