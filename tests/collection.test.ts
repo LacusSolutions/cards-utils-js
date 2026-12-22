@@ -798,6 +798,7 @@ describe('CardCollection', () => {
     it('skips rollback removal for absent cards when a target exposes has', () => {
       const source = new CardCollection();
       const item = card('hearts', 'A');
+      let removeCalls = 0;
       const target: CardReceiver<Card<string, string>> = {
         addMany: (): void => {
           throw new Error('rejected');
@@ -805,6 +806,7 @@ describe('CardCollection', () => {
         canAddMany: (): boolean => true,
         has: (): boolean => false,
         remove: (): void => {
+          removeCalls += 1;
           throw new Error('absent removal');
         },
       };
@@ -812,6 +814,31 @@ describe('CardCollection', () => {
       source.add(item);
 
       expect(() => source.transferTo(target, item)).toThrow('rejected');
+      expect(removeCalls).toBe(0);
+      expect(source.toArray()).toEqual([item]);
+    });
+
+    it('attempts rollback removal and restores source when a target has check throws', () => {
+      const source = new CardCollection();
+      const item = card('hearts', 'A');
+      const removed: Array<Card<string, string>> = [];
+      const target: CardReceiver<Card<string, string>> = {
+        addMany: (): void => {
+          throw new Error('rejected');
+        },
+        canAddMany: (): boolean => true,
+        has: (): boolean => {
+          throw new Error('presence check failed');
+        },
+        remove: (card): void => {
+          removed.push(card);
+        },
+      };
+
+      source.add(item);
+
+      expect(() => source.transferTo(target, item)).toThrow('rejected');
+      expect(removed).toEqual([item]);
       expect(source.toArray()).toEqual([item]);
     });
 

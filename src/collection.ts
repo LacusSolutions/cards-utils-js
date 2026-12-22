@@ -158,6 +158,13 @@ export interface CardReceiver<TCard extends AnyCard = AnyCard> {
  */
 export const DEFAULT_DUPLICATE_POLICY = 'reject-id' as const;
 
+const RESTORE_SLOT = '__cardsUtilsRestoreSnapshot';
+
+interface CardOwnerSnapshot<TCard extends AnyCard> {
+  card: TCard;
+  owner: unknown;
+}
+
 /**
  * A mutable, ordered collection of card instances. Serves as the shared base
  * for decks and can be used directly as a hand, pile, or zone.
@@ -200,6 +207,18 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     this._comparator = this._resolveOptionalFunction(options.comparator, 'comparator');
     this._random = this._resolveOptionalFunction(options.random, 'random') ?? Math.random;
     this._validator = this._resolveOptionalFunction(options.validator, 'validator');
+
+    Object.defineProperty(this, RESTORE_SLOT, {
+      configurable: false,
+      enumerable: false,
+      value: (
+        snapshot: readonly TCard[],
+        owners: ReadonlyArray<CardOwnerSnapshot<TCard>>,
+      ): void => {
+        this._restoreSnapshot(snapshot, owners);
+      },
+      writable: false,
+    });
 
     if (options.cards !== undefined) {
       if (!Array.isArray(options.cards)) {
@@ -1055,7 +1074,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     } catch (error) {
       this._locked = false;
       this._rollbackReceiver(target, list);
-      this._restoreSource(previousCards, owners);
+      this._restoreSnapshot(previousCards, owners);
       throw error;
     }
 
@@ -1329,8 +1348,17 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   private _rollbackReceiver(receiver: CardReceiver<TCard>, cards: readonly TCard[]): void {
     for (let index = cards.length - 1; index >= 0; index -= 1) {
       const card = cards[index];
+      let present = true;
 
-      if (receiver.has !== undefined && !receiver.has(card)) {
+      if (receiver.has !== undefined) {
+        try {
+          present = receiver.has(card);
+        } catch {
+          present = true;
+        }
+      }
+
+      if (!present) {
         continue;
       }
 
@@ -1343,14 +1371,15 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   }
 
   /**
-   * Restores a collection snapshot with exact membership and ownership.
+   * Restores a collection snapshot with exact membership and ownership without
+   * revalidating admission rules.
    *
    * @param snapshot Cards in their original order.
    * @param owners Saved ownership entries for moved cards.
    */
-  private _restoreSource(
+  private _restoreSnapshot(
     snapshot: readonly TCard[],
-    owners: ReadonlyArray<{ card: TCard; owner: unknown }>,
+    owners: ReadonlyArray<CardOwnerSnapshot<TCard>>,
   ): void {
     const restoredCards = snapshot.slice();
 
@@ -1585,4 +1614,31 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       throw new TypeError(`cards-utils: ${name} must be a function`);
     }
   }
+}
+
+/**
+ * Internal helper restoring a collection snapshot without re-running admission
+ * rules. Used by Deck rollback paths.
+ *
+ * @param collection Target collection.
+ * @param snapshot Cards in their original order.
+ * @param owners Saved owner entries for the snapshot cards.
+ */
+export function restoreCollectionSnapshot<TCard extends AnyCard, TOwner>(
+  collection: CardCollection<TCard, TOwner>,
+  snapshot: readonly TCard[],
+  owners: ReadonlyArray<{ card: TCard; owner: unknown }>,
+): void {
+  const restore = (collection as unknown as Record<string, unknown>)[RESTORE_SLOT];
+
+  if (typeof restore !== 'function') {
+    throw new TypeError('cards-utils: collection does not support snapshot restoration');
+  }
+
+  (
+    restore as (
+      cards: readonly TCard[],
+      savedOwners: ReadonlyArray<CardOwnerSnapshot<TCard>>,
+    ) => void
+  )(snapshot, owners);
 }

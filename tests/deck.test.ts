@@ -290,6 +290,7 @@ describe('Deck', () => {
     it('skips rollback removal for absent cards when a receiver exposes has', () => {
       const cards = makeThree();
       const deck = new Deck({ cards });
+      let removeCalls = 0;
       const rejecting: CardReceiver<Card<string, string>> = {
         addMany: (): void => {
           throw new Error('rejected');
@@ -297,12 +298,58 @@ describe('Deck', () => {
         canAddMany: (): boolean => true,
         has: (): boolean => false,
         remove: (): void => {
+          removeCalls += 1;
           throw new Error('absent removal');
         },
       };
 
       expect(() => deck.deal(1, [rejecting])).toThrow('rejected');
+      expect(removeCalls).toBe(0);
       expect(deck.toArray()).toEqual(cards);
+    });
+
+    it('attempts rollback removal and restores deck when a receiver has check throws', () => {
+      const cards = makeThree();
+      const deck = new Deck({ cards });
+      const removed: Array<Card<string, string>> = [];
+      const rejecting: CardReceiver<Card<string, string>> = {
+        addMany: (): void => {
+          throw new Error('rejected');
+        },
+        canAddMany: (): boolean => true,
+        has: (): boolean => {
+          throw new Error('presence check failed');
+        },
+        remove: (card): void => {
+          removed.push(card);
+        },
+      };
+
+      expect(() => deck.deal(1, [rejecting])).toThrow('rejected');
+      expect(removed).toEqual([cards[0]]);
+      expect(deck.toArray()).toEqual(cards);
+    });
+
+    it('restores an owned deck without revalidation when recipient commit fails', () => {
+      const owner = { name: 'table' };
+      const cards = [card('hearts', 'A'), card('spades', 'K')];
+      const deck = new Deck({
+        cards,
+        owner,
+        validator: (item): boolean => item.owner === undefined,
+      });
+      const failing: CardReceiver<Card<string, string>> = {
+        addMany: (): void => {
+          throw new Error('recipient failure');
+        },
+        canAddMany: (): boolean => true,
+        remove: (): void => {},
+      };
+
+      expect(cards.every((item): boolean => item.owner === owner)).toBe(true);
+      expect(() => deck.deal(1, [failing])).toThrow('recipient failure');
+      expect(deck.toArray()).toEqual(cards);
+      expect(cards.every((item): boolean => item.owner === owner)).toBe(true);
     });
 
     it('restores the deck and recipients when a recipient fails after ownership release', () => {
@@ -374,6 +421,36 @@ describe('Deck', () => {
       expect(deck.toArray()).toEqual(original);
       expect(original.every((item): boolean => item.owner === 'table')).toBe(true);
       expect(deck.size).toBe(2);
+    });
+
+    it('restores an owned deck without revalidation when factory replacement fails', () => {
+      const owner = { name: 'table' };
+      let generation = 0;
+      const deck = new Deck({
+        owner,
+        validator: (item): boolean => item.owner === undefined,
+        factory: (): Array<Card<string, string>> => {
+          generation += 1;
+
+          if (generation === 1) {
+            return [
+              new Card({ symbol: 'hearts', value: 'A', id: 'a' }),
+              new Card({ symbol: 'spades', value: 'K', id: 'k' }),
+            ];
+          }
+
+          return [
+            new Card({ symbol: 'clubs', value: '2', id: 'duplicate' }),
+            new Card({ symbol: 'diamonds', value: '3', id: 'duplicate' }),
+          ];
+        },
+      });
+      const original = deck.toArray();
+
+      expect(original.every((item): boolean => item.owner === owner)).toBe(true);
+      expect(() => deck.reset()).toThrow('duplicate policy');
+      expect(deck.toArray()).toEqual(original);
+      expect(original.every((item): boolean => item.owner === owner)).toBe(true);
     });
 
     it('rejects a factory that stops returning an array', () => {

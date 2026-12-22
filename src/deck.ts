@@ -12,6 +12,7 @@ import {
   type CollectionCloneOptions,
   type DuplicatePolicy,
   type RandomSource,
+  restoreCollectionSnapshot,
 } from './collection';
 import { isInteger, isObject } from './utils';
 
@@ -752,13 +753,13 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       );
     }
 
-    const dealtCards = this._collection.toArray().slice(0, total);
-    const dealtOwners: unknown[] = [];
+    const previousCards = this._collection.toArray();
+    const previousOwners = previousCards.map((card): { card: TCard; owner: unknown } => ({
+      card,
+      owner: card.owner,
+    }));
+    const dealtCards = previousCards.slice(0, total);
     const hands: TCard[][] = recipients.map((): TCard[] => []);
-
-    for (const card of dealtCards) {
-      dealtOwners.push(card.owner);
-    }
 
     if (countPerRecipient > 0) {
       if (strategy === 'round-robin') {
@@ -801,16 +802,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
           this._rollbackRecipient(recipients[index], hands[index]);
         }
 
-        for (let index = 0; index < dealtCards.length; index += 1) {
-          setCardOwner(dealtCards[index], dealtOwners[index]);
-        }
-
-        this._collection.insertMany(0, dealtCards);
-
-        for (let index = 0; index < dealtCards.length; index += 1) {
-          setCardOwner(dealtCards[index], dealtOwners[index]);
-        }
-
+        restoreCollectionSnapshot(this._collection, previousCards, previousOwners);
         throw error;
       }
 
@@ -858,11 +850,10 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
 
     const nextCards = generated as TCard[];
     const previousCards = this._collection.toArray();
-    const previousOwners: unknown[] = [];
-
-    for (const card of previousCards) {
-      previousOwners.push(card.owner);
-    }
+    const previousOwners = previousCards.map((card): { card: TCard; owner: unknown } => ({
+      card,
+      owner: card.owner,
+    }));
 
     this._collection.clear();
 
@@ -870,17 +861,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       this._collection.addMany(nextCards);
     } catch (error) {
       this._collection.clear();
-
-      for (let index = 0; index < previousCards.length; index += 1) {
-        setCardOwner(previousCards[index], previousOwners[index]);
-      }
-
-      this._collection.addMany(previousCards);
-
-      for (let index = 0; index < previousCards.length; index += 1) {
-        setCardOwner(previousCards[index], previousOwners[index]);
-      }
-
+      restoreCollectionSnapshot(this._collection, previousCards, previousOwners);
       throw error;
     }
 
@@ -949,8 +930,17 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
   private _rollbackRecipient(recipient: CardReceiver<TCard>, cards: readonly TCard[]): void {
     for (let index = cards.length - 1; index >= 0; index -= 1) {
       const card = cards[index];
+      let present = true;
 
-      if (recipient.has !== undefined && !recipient.has(card)) {
+      if (recipient.has !== undefined) {
+        try {
+          present = recipient.has(card);
+        } catch {
+          present = true;
+        }
+      }
+
+      if (!present) {
         continue;
       }
 
