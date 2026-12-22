@@ -511,6 +511,50 @@ describe('Deck', () => {
       expect(original.every((item): boolean => item.owner === owner)).toBe(true);
     });
 
+    it('contains owner-setter reentrancy during reset restoration', () => {
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+      const extra = card('clubs', '2');
+      const deck = new Deck({
+        owner: 0,
+        cards: [first, second],
+        factory: (): Array<Card<string, string>> => [
+          new Card({ symbol: 'clubs', value: '3', id: 'duplicate' }),
+          new Card({ symbol: 'diamonds', value: '4', id: 'duplicate' }),
+        ],
+      });
+      const originalAssignOwner = first.assignOwner.bind(first);
+
+      first.clearOwner = (): Card<string, string> => {
+        originalAssignOwner(-0);
+
+        return first;
+      };
+
+      let lockError: unknown;
+
+      first.assignOwner = (nextOwner: unknown): Card<string, string> => {
+        try {
+          deck.add(extra);
+        } catch (error) {
+          lockError = error;
+          throw error;
+        }
+
+        return originalAssignOwner(nextOwner);
+      };
+
+      expect(() => deck.reset()).toThrow('duplicate policy');
+      expect(lockError).toBeInstanceOf(Error);
+      expect(deck.toArray()).toEqual([first, second]);
+      expect(deck.has(extra)).toBe(false);
+      expect(1 / (second.owner as unknown as number)).toBe(Infinity);
+      expect(() => new CardCollection().add(first)).toThrow(
+        'already belongs to another collection',
+      );
+      expect(deck.add(extra)).toBe(deck);
+    });
+
     it('rejects a factory that stops returning an array', () => {
       let valid = true;
       const deck = new Deck({

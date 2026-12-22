@@ -835,37 +835,42 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    */
   public reset(): this {
     this._assertUnlocked('reset');
-
-    if (this._factory === undefined) {
-      this._collection.clear();
-
-      return this;
-    }
-
-    const generated = this._factory();
-
-    if (!Array.isArray(generated)) {
-      throw new TypeError('cards-utils: deck factory must return an array of cards');
-    }
-
-    const nextCards = generated as TCard[];
-    const previousCards = this._collection.toArray();
-    const previousOwners = previousCards.map((card): { card: TCard; owner: unknown } => ({
-      card,
-      owner: card.owner,
-    }));
-
-    this._collection.clear();
+    this._locked = true;
 
     try {
-      this._collection.addMany(nextCards);
-    } catch (error) {
-      this._collection.clear();
-      restoreCollectionSnapshot(this._collection, previousCards, previousOwners);
-      throw error;
-    }
+      if (this._factory === undefined) {
+        this._collection.clear();
 
-    return this;
+        return this;
+      }
+
+      const generated = this._factory();
+
+      if (!Array.isArray(generated)) {
+        throw new TypeError('cards-utils: deck factory must return an array of cards');
+      }
+
+      const nextCards = generated as TCard[];
+      const previousCards = this._collection.toArray();
+      const previousOwners = previousCards.map((card): { card: TCard; owner: unknown } => ({
+        card,
+        owner: card.owner,
+      }));
+
+      this._collection.clear();
+
+      try {
+        this._collection.addMany(nextCards);
+      } catch (error) {
+        this._collection.clear();
+        restoreCollectionSnapshot(this._collection, previousCards, previousOwners);
+        throw error;
+      }
+
+      return this;
+    } finally {
+      this._locked = false;
+    }
   }
 
   /**

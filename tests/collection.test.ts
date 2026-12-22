@@ -934,6 +934,29 @@ describe('CardCollection', () => {
       expect(() => new CardCollection().add(second)).toThrow(
         'already belongs to another collection',
       );
+      expect(third.toArray()).toEqual([first]);
+      expect(third.has(first)).toBe(true);
+      expect(() => new CardCollection().add(first)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
+    it('preserves collection storage when releasing a frozen card fails', () => {
+      const collection = new CardCollection({ owner: 'alice' });
+      const item = card('hearts', 'A');
+
+      collection.add(item);
+      Object.freeze(item);
+
+      expect(() => collection.remove(item)).toThrow(TypeError);
+      expect(() => collection.removeAt(0)).toThrow(TypeError);
+      expect(() => collection.removeWhere(() => true)).toThrow(TypeError);
+      expect(() => collection.discard(item)).toThrow(TypeError);
+      expect(() => collection.clear()).toThrow(TypeError);
+      expect(collection.toArray()).toEqual([item]);
+      expect(collection.has(item)).toBe(true);
+      expect(item.owner).toBe('alice');
+      expect(() => new CardCollection().add(item)).toThrow('already belongs to another collection');
     });
 
     it('restores +0 owners with exact signed-zero semantics', () => {

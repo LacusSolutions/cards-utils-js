@@ -3,6 +3,7 @@ import {
   attachCardToCollection,
   canAssignCardOwner,
   canAttachCardToCollection,
+  canDetachCardFromCollection,
   Card,
   type CardCloneOptions,
   type CardData,
@@ -662,8 +663,9 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       return undefined;
     }
 
-    this._cards.splice(index, 1);
+    this._assertCardReleasable(card);
     this._releaseCard(card);
+    this._cards.splice(index, 1);
     this._touch();
 
     return card;
@@ -697,9 +699,11 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     this._assertUnlocked('removeAt');
     this._assertIndex(index, false);
 
-    const removed = this._cards.splice(index, 1)[0];
+    const removed = this._cards[index];
 
+    this._assertCardReleasable(removed);
     this._releaseCard(removed);
+    this._cards.splice(index, 1);
     this._touch();
 
     return removed;
@@ -733,11 +737,15 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       }
     }
 
-    this._cards = kept;
+    for (const card of removed) {
+      this._assertCardReleasable(card);
+    }
 
     for (const card of removed) {
       this._releaseCard(card);
     }
+
+    this._cards = kept;
 
     if (removed.length > 0) {
       this._touch();
@@ -758,6 +766,16 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     const list = this._normalizeCardList(cards);
 
     this._assertListBelongsToCollection(list);
+
+    for (const card of list) {
+      if (card.owner !== undefined && !canAssignCardOwner(card)) {
+        throw new TypeError('cards-utils: card ownership cannot be released');
+      }
+
+      if (!canDetachCardFromCollection(card)) {
+        throw new TypeError('cards-utils: card membership cannot be released');
+      }
+    }
 
     for (const card of list) {
       const cardIndex = this._cards.indexOf(card);
@@ -784,6 +802,10 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    */
   public clear(): this {
     this._assertUnlocked('clear');
+
+    for (const card of this._cards) {
+      this._assertCardReleasable(card);
+    }
 
     for (const card of this._cards) {
       this._releaseCard(card);
@@ -1194,7 +1216,19 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    *
    * @param card Card to release.
    */
+  protected _assertCardReleasable(card: TCard): void {
+    if (this._owner !== undefined && card.owner === this._owner && !canAssignCardOwner(card)) {
+      throw new TypeError('cards-utils: card ownership cannot be released');
+    }
+
+    if (!canDetachCardFromCollection(card)) {
+      throw new TypeError('cards-utils: card membership cannot be released');
+    }
+  }
+
   protected _releaseCard(card: TCard): void {
+    this._assertCardReleasable(card);
+
     if (this._owner !== undefined && card.owner === this._owner) {
       card.clearOwner();
     }
@@ -1423,11 +1457,40 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       }
 
       if (!sameValue(entry.card.owner, entry.owner)) {
-        setCardOwner(entry.card, entry.owner);
+        try {
+          setCardOwner(entry.card, entry.owner);
+        } catch {
+          // Keep reconciling membership and remaining entries if a setter fails.
+        }
       }
 
-      if (getCardCollection(entry.card) !== (this as unknown as object)) {
-        attachCardToCollection(entry.card, this);
+      const membershipAfterOwner = getCardCollection(entry.card);
+
+      if (
+        membershipAfterOwner !== undefined
+        && membershipAfterOwner !== (this as unknown as object)
+      ) {
+        const cardIndex = restoredCards.indexOf(entry.card);
+
+        if (cardIndex !== -1) {
+          restoredCards.splice(cardIndex, 1);
+        }
+
+        continue;
+      }
+
+      if (membershipAfterOwner !== (this as unknown as object)) {
+        try {
+          attachCardToCollection(entry.card, this);
+        } catch {
+          const cardIndex = restoredCards.indexOf(entry.card);
+
+          if (cardIndex !== -1) {
+            restoredCards.splice(cardIndex, 1);
+          }
+
+          continue;
+        }
       }
     }
 

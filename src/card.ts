@@ -260,6 +260,10 @@ export class Card<
    * @returns This card for chaining.
    */
   public clearOwner(): this {
+    if (this._owner === undefined) {
+      return this;
+    }
+
     this._owner = undefined;
 
     return this;
@@ -400,6 +404,22 @@ export function canAttachCardToCollection(card: CardLike): boolean {
   }
 
   return Object.isExtensible(card);
+}
+
+/**
+ * Internal helper reporting whether collection membership can be cleared.
+ *
+ * @param card Card instance.
+ * @returns Whether the internal membership slot can be cleared.
+ */
+export function canDetachCardFromCollection(card: CardLike): boolean {
+  const descriptor = Object.getOwnPropertyDescriptor(card, COLLECTION_SLOT);
+
+  if (descriptor === undefined) {
+    return true;
+  }
+
+  return descriptor.writable === true || descriptor.configurable === true;
 }
 
 /**
