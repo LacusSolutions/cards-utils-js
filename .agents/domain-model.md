@@ -10,7 +10,7 @@
 - **Owner:** An arbitrary generic value (`TOwner`) associated with a card and/or a collection, typically an application-level player object or identifier.
 - **Duplicate policy:** A configurable rule deciding whether an incoming card conflicts with existing cards in a collection.
 - **Equivalence:** A predicate determining whether two cards represent the same logical definition. Defaults to `Card#isEquivalentTo` (deep structural comparison).
-- **Card receiver:** Reversible structural contract (`canAddMany`, `addMany`, `remove`, optional `has`) implemented by collections/decks and accepted by `deal`/`transferTo`. `remove` is required so failed multi-recipient commits can be rolled back; rollback skips cards only when `has` returns `false`, attempts removal when `has` throws, and ignores cleanup errors so source restoration proceeds, while receivers without `has` must tolerate removing absent cards.
+- **Card receiver:** Reversible structural contract (`canAddMany`, `addMany`, `remove`, optional `has`) implemented by collections/decks and accepted by `deal`/`transferTo`. `remove` is required so failed multi-recipient commits can be rolled back; rollback skips cards only when `has` returns `false`, attempts removal when reading or invoking `has` throws, and ignores cleanup errors so source restoration proceeds, while receivers without `has` must tolerate removing absent cards. Snapshot restoration skips unchanged owner and membership fields so untouched frozen cards do not block rollback.
 
 ## Card Model and Lifecycle
 
