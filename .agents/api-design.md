@@ -5,7 +5,7 @@
 - All public runtime symbols and types are exported from `src/index.ts`; there is no default export.
 - Classes are generic and infer types from constructor inputs where possible. Consumers may specify explicit generics for stronger domain types.
 - Configuration is passed through typed options objects (`CardCollectionOptions`, `DeckOptions`, `PresetDeckOptions`, `DealOptions`).
-- Card definitions are immutable and defensively copied. Collection operations mutate the collection and return `this` when chaining is useful; queries return values or new arrays.
+- Card definitions are immutable and defensively copied for plain data. Collection operations mutate the collection and return `this` when chaining is useful; queries return values or new arrays.
 - Internal arrays are never exposed; `toArray()` returns a shallow copy. `filter`/`map`/`groupBy` return new arrays/groups.
 - Error messages use the `cards-utils:` prefix. Use `TypeError` for invalid types/options, `RangeError` for numeric bounds/random values, and `Error` for domain conflicts.
 
@@ -26,10 +26,10 @@ Methods:
 - `isSameInstance(other: unknown): boolean` — reference equality.
 - `assignOwner(owner): this`, `clearOwner(): this`, `isOwned(): boolean`, `isOwnedBy(owner): boolean`.
 - `clone(options?: CardCloneOptions): Card` — defaults drop id/owner; options preserve them.
-- `toJSON(): CardData` — plain definition snapshot (ownership excluded).
+- `toJSON(): CardData` — plain definition snapshot (ownership excluded). Definition values should be JSON-serializable when consumers rely on `JSON.stringify`; values such as `bigint` or cyclic graphs still follow normal JSON limitations.
 - `Card.fromJSON<...>(data): Card` — validated deserialization.
 
-Defensive behavior: `symbol`, `value`, and `attributes` are deep-cloned on input and getter access; mutation of consumer input/output copies cannot alter internal card state.
+Defensive behavior: `symbol`, `value`, and `attributes` are deep-cloned on input and getter access for plain data (arrays, plain objects, and `Date`). Non-plain object values such as `Map`, `Set`, or class instances are retained by reference, so mutating those objects is visible through the card. Enumerable symbol keys and `__proto__` own properties in plain objects are preserved as own data properties.
 
 ## CardCollection API
 

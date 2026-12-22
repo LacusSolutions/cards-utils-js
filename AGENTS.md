@@ -33,7 +33,7 @@ This file is the entry point for coding agents working on `cards-utils`. Read it
 - Keep `Card` and `CardCollection` free of game-specific rules. Game compositions belong in `src/presets.ts`.
 - No runtime dependencies. Use native JavaScript/TypeScript and existing dev tooling only.
 - Do not modify Rollup, ESLint, TypeScript, package metadata, lockfiles, or other infrastructure unless a task explicitly requires it.
-- Preserve defensive copies: card definitions and attributes are cloned on input and output. Internal collections are never returned by reference.
+- Preserve defensive copies: plain card definition data (arrays, plain objects, dates) is cloned on input and output. Non-plain object values (for example `Map`, `Set`, class instances) are retained by reference. Internal collections are never returned by reference.
 - Use `cards-utils:` prefixes in error messages; throw `TypeError` for invalid types/options, `RangeError` for invalid indexes/counts/random values, and `Error` for domain conflicts (duplicates, membership, transfer rejection).
 
 ## Testing

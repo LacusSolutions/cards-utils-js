@@ -16,10 +16,10 @@
 
 `Card<TSymbol, TValue, TAttributes extends object, TOwner>`:
 
-- `symbol` and `value` are required and may be primitives, arrays, or structured plain data; both are deeply cloned on construction, mutation-free, and deep-cloned on access.
+- `symbol` and `value` are required and may be primitives, arrays, or structured plain data; both are deeply cloned on construction and access for plain data (arrays, plain objects, dates), while non-plain objects are retained by reference.
 - `id`, when provided, must be a non-empty string.
 - `name` and `category`, when provided, must be strings.
-- `attributes`, when provided, must be a plain object; it defaults to `{}` and is deeply cloned on input and getter access. `getAttribute(key)` returns a defensive copy; `hasAttribute(key)` checks presence.
+- `attributes`, when provided, must be a plain object; it defaults to `{}` and is deeply cloned on input and getter access for plain data. Enumerable symbol keys and `__proto__` own properties are preserved as own data properties; non-plain values inside attributes are retained by reference. `getAttribute(key)` returns a defensive copy; `hasAttribute(key)` checks presence.
 - Definition values are immutable; no setters exist for `symbol`, `value`, `id`, `name`, `category`, or `attributes`.
 - `owner` is mutable: `assignOwner(owner)` rejects `undefined`, replaces any previous owner, and returns `this`; `clearOwner()` removes ownership; `isOwned()` and `isOwnedBy(owner)` inspect it.
 - `clone(options)` creates a new card instance. By default it drops `id` and `owner`; `{ preserveId: true }` and `{ preserveOwner: true }` retain them. Definition data is copied independently.
@@ -68,18 +68,19 @@ Invariants:
 - Owned collection: adding claims every card (`card.assignOwner(collection.owner)`), replacing any previous owner; removing a card clears its owner only when it matches the collection owner.
 - `assignOwner(owner)` changes the collection owner and claims all current cards. `clearOwner()` clears the collection owner and releases only cards whose owner matches the previous collection owner.
 - `discard(cards)` removes cards and unconditionally clears their owners.
+- `transferTo` rolls back both source and receiver when destination addition fails, restoring source order, membership, and exact ownership.
 - `transferTo(target, cards)` preflights target acceptance, removes from source (releasing ownership), then adds to target (claiming target ownership).
 - Applications create a hand/zone by constructing a `CardCollection` (or `Deck`) with an `owner`. No mandatory `Player` class exists.
 
 ### Mutation and Lifecycle
 
-- Add/insert operations are atomic: validation and duplicate checks run for the whole batch before mutation.
+- Add/insert operations are atomic: validation, duplicate checks, membership rechecks, and writability checks run for the whole batch before mutation. Callback-driven operations (`removeWhere`, `sort`, `shuffle`, add validation) reject structural collection changes made during callbacks via a state-version guard instead of committing stale state.
 - `remove`, `removeById`, `removeAt`, `removeWhere`, `clear`, `discard` detach cards and release ownership per the rules above.
 - `shuffle` uses Fisher-Yates, validates random values in `[0, 1)`, and pre-generates random values so invalid sources do not partially shuffle.
 - `sort` uses a stable merge sort with the explicit comparator or configured default; it never assumes universal symbol/value ordering.
 - `reverse` reverses in place; `cut(position)` moves the first `position` cards to the end (0..size inclusive).
 - `groupBy(keySelector)` preserves first-seen group order and card order within groups; `groupBySymbol`, `groupByValue`, and `groupByCategory` are convenience wrappers.
-- `clone(options)` creates new cards and a new collection with the same configuration. Card ids and owners are dropped by default; `preserveId`/`preserveOwner` retain them.
+- `clone(options)` creates new cards and a new collection with the same configuration. Card ids and owners are dropped by default; `preserveId`/`preserveOwner` retain them, and `preserveOwner` restores each card's individual owner after construction.
 - `toJSON()` returns card definition snapshots; ownership and collection configuration are runtime state and are not serialized.
 
 ## Deck Lifecycle
@@ -89,13 +90,13 @@ Invariants:
 - Top/front of deck is index `0`.
 - `draw()` returns one card and removes it; `draw(count)` returns an array of `count` cards from the front. Drawing from an empty deck or with invalid/insufficient count throws `RangeError` without mutation.
 - `peek()` returns the top card or `undefined` when empty; `peek(count)` returns an array slice without removing cards (count must be an integer in `0..size`).
-- `deal(countPerRecipient, recipients, { strategy })`:
+- `deal(countPerRecipient, recipients, { strategy })` (and `dealTo`):
   - `strategy: 'round-robin'` (default) gives card `i` to recipient `i % recipients.length`.
   - `strategy: 'block'` gives each recipient `countPerRecipient` consecutive cards.
-  - Recipients must be distinct card receivers (`CardReceiver`); total required cards must be available; every recipient is preflighted with `canAddMany` before any deck card is removed.
+  - Recipients must be distinct card receivers (`CardReceiver`); total required cards must be available; every recipient is preflighted with `canAddMany` before any deck card is removed. If a recipient rejects during commit after ownership release, the deck and previously accepted hands are restored with their original order and ownership.
 - `dealTo(recipient, count, options)` is the single-recipient convenience form.
-- `reset()` clears the deck and, if a `factory` was configured, repopulates it with freshly generated cards. Without a factory, `reset()` simply clears the deck.
-- `clone(options)` preserves configuration and factory while cloning cards.
+- `reset()` clears the deck and, if a `factory` was configured, repopulates it with freshly generated cards. Without a factory, `reset()` simply clears the deck. If replacement cards are rejected, the previous cards, order, membership, and ownership are restored.
+- `clone(options)` preserves configuration and factory while cloning cards; `preserveOwner` restores individual card owners as well as the deck owner.
 
 ## Boundary Cases Summary
 

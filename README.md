@@ -16,9 +16,13 @@ bun install
 ## Usage
 
 ```javascript
-import { sayHi } from 'cards-utils';
+import { Card, Deck, createStandardDeck } from 'cards-utils';
 
-console.log(sayHi('Ada'));
+const deck = createStandardDeck();
+const card = deck.draw();
+const hand = new Deck({ cards: [card, new Card({ symbol: 'hearts', value: 'A' })] });
+
+console.log(deck.size, hand.size);
 ```
 
 ## Scripts

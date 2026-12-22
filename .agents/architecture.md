@@ -20,7 +20,7 @@ src/index.ts         public barrel only
    └── re-exports all public classes/functions/types
 ```
 
-- **`src/utils.ts`** — Internal low-level helpers: `isObject`, `isPlainObject`, `isFiniteNumber`, `isInteger`, `isNonEmptyString`, `hasOwn`, `cloneValue`, `deepEqual`, `sameValueZero`. Used by all domain modules; must not import domain modules.
+- **`src/utils.ts`** — Internal low-level helpers: `isObject`, `isPlainObject`, `isFiniteNumber`, `isInteger`, `isNonEmptyString`, `hasOwn`, `getEnumerableOwnKeys`, `defineOwnDataProperty`, `cloneValue`, `deepEqual`, `sameValueZero`. Used by all domain modules; must not import domain modules.
 - **`src/card.ts`** — `Card` class, card data/clone types, structural equality, cloning/serialization, and internal non-enumerable collection membership helpers. Does not depend on collections or decks.
 - **`src/collection.ts`** — `CardCollection` class and collection types (`DuplicatePolicy`, comparators, validators, random source, groups, `CardReceiver`). Depends only on `Card` and `utils`.
 - **`src/deck.ts`** — `Deck` class. Composes `CardCollection` through delegation and adds drawing, peeking, dealing, and reset. Depends on `Card`, `CardCollection`, and `utils`; does not import presets.
@@ -29,7 +29,7 @@ src/index.ts         public barrel only
 
 ## Core Relationships
 
-- A `Card` has an immutable generic definition and mutable ownership. Definition fields are deeply cloned on construction and access; ownership is changed only through `assignOwner`/`clearOwner` or by an owning collection.
+- A `Card` has an immutable generic definition and mutable ownership. Plain definition data is deeply cloned on construction and access (non-plain objects such as `Map`/`Set`/class instances are retained by reference); ownership is changed only through `assignOwner`/`clearOwner` or by an owning collection.
 - A `CardCollection` stores ordered `Card` references, enforces duplicate policy and validation, optionally claims ownership, and tracks that each card instance belongs to at most one collection.
 - A `Deck` delegates all collection operations to its internal `CardCollection`, then implements top-of-deck operations (`draw`, `peek`, `deal`) and factory-based `reset`. Because it exposes `canAddMany` and `addMany`, it also satisfies the structural `CardReceiver` contract used for dealing/transfers.
 - Presets are factories: each invocation returns a new `Deck` with fresh `Card` instances and isolated state. `customize` transforms generated cards before construction and is reapplied on `reset()` via the deck factory.

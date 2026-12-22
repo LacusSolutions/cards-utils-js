@@ -2,7 +2,7 @@
 
 ## Runner and Commands
 
-The project uses Bun's native test runner (`bun:test`). Do not add or substitute Jest, Vitest, Mocha, or coverage providers. Do not modify existing test scripts or tooling configuration.
+The project uses Bun's native test runner (`bun:test`). Do not add or substitute Jest, Vitest, Mocha, or coverage providers. Do not modify existing test scripts or tooling configuration unless a task explicitly requests a tooling change.
 
 ```bash
 bun test                                              # run all tests
@@ -64,7 +64,7 @@ describe('Card', () => {
 
 ## Coverage Expectations
 
-Aim for at least 90% statement coverage of core domain logic with strong function/branch coverage. Current test suite covers all core classes, presets, registry, and entry point.
+Aim for at least 90% function and line coverage of core domain logic as reported by Bun's built-in text reporter (`bun test --coverage --coverage-reporter=text`), with strong behavioral coverage across branches in tests. Bun's text report exposes function and line percentages rather than statement coverage, so use those reported metrics as the verifiable target. Current tests cover all core classes, presets, registry, entry point, rollback paths, and callback reentrancy guards.
 
 Coverage checklist for changes:
 

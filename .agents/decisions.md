@@ -12,13 +12,13 @@ Each record states context, decision, alternatives considered, rationale, and co
 
 **Rationale:** Generics preserve type safety and inference while keeping the core game-agnostic. Defensive cloning prevents external mutation from corrupting collection invariants.
 
-**Consequences:** Structured `symbol`/`value` and `attributes` are deep-cloned; non-plain custom objects are kept by reference by the clone helper, so plain data is the recommended shape. Attributes must be a plain object.
+**Consequences:** Structured `symbol`/`value` and `attributes` are deep-cloned for plain data (arrays, plain objects, dates), including enumerable symbol keys and `__proto__` own data properties; non-plain custom objects such as `Map`, `Set`, or class instances are kept by reference, so plain data is the recommended shape. Attributes must be a plain object.
 
 ## ADR-002: Separate Logical and Physical Card Identity
 
 **Context:** Games need to distinguish "same card definition" from "this specific physical card", including duplicate copies such as Pinochle's two identical packs.
 
-**Decision:** Logical identity is deep structural equality of `symbol`, `value`, `name`, `category`, and `attributes` (`isEquivalentTo`), ignoring `id` and `owner`. Physical identity is object reference (`isSameInstance`). `id` is an optional physical identifier used by policies and lookup.
+**Decision:** Logical identity is deep structural equality of `symbol`, `value`, `name`, `category`, and `attributes` (`isEquivalentTo`), ignoring `id` and `owner`. Physical identity is object reference (`isSameInstance`). `id` is an optional physical identifier used by policies and lookup. Dates compare with SameValueZero timestamps (so invalid `Date` values with `NaN` compare equal), and plain objects compare enumerable string and symbol keys.
 
 **Alternatives:** Treat all cards with equal symbol/value as identical; use `id` as primary equality; make duplicates always forbidden.
 
@@ -150,13 +150,13 @@ Each record states context, decision, alternatives considered, rationale, and co
 
 **Context:** Cards and decks may need persistence or transport, but ownership and collection configuration can include arbitrary runtime objects/functions.
 
-**Decision:** `Card#toJSON` emits definition fields and `id`, omitting empty `attributes` and ownership. `Card.fromJSON` validates and rebuilds cards. `CardCollection#toJSON`/`Deck#toJSON` emit card snapshots; `Deck.fromJSON` rebuilds a deck. Optional collection configuration can be supplied to `fromJSON`; ownership is not serialized.
+**Decision:** `Card#toJSON` emits definition fields and `id`, omitting empty `attributes` and ownership. `Card.fromJSON` validates and rebuilds cards. `CardCollection#toJSON`/`Deck#toJSON` emit card snapshots; `Deck.fromJSON` rebuilds a deck. Optional collection configuration can be supplied to `fromJSON`; ownership is not serialized. JSON-safe output assumes definition values are JSON-serializable; values like `bigint` or cyclic graphs still throw standard `JSON.stringify` errors.
 
 **Alternatives:** Serialize owner values; serialize full runtime config including functions; no serialization helpers.
 
-**Rationale:** Keeps serialization JSON-safe and portable; arbitrary owner objects and callbacks cannot be safely serialized. Configuration can be passed explicitly when reconstructing.
+**Rationale:** Keeps serialization portable for JSON-serializable plain data; arbitrary owner objects, callbacks, and non-JSON values cannot be safely serialized. Configuration can be passed explicitly when reconstructing.
 
-**Consequences:** `JSON.stringify`/parse round-trips plain data; special values like `Date` become strings after JSON serialization, consistent with standard JSON behavior. Ownership must be re-established after deserialization.
+**Consequences:** `JSON.stringify`/parse round-trips JSON-serializable plain data; special values like `Date` become strings and non-JSON values like `bigint` throw, consistent with standard JSON behavior. Symbol-keyed attributes are preserved by in-memory cloning/equality but are ignored by `JSON.stringify`. Ownership must be re-established after deserialization.
 
 ## ADR-014: Bun Native Testing with Better Specs and Injectable Determinism
 
@@ -169,3 +169,20 @@ Each record states context, decision, alternatives considered, rationale, and co
 **Rationale:** Respects the existing environment and dependency policy, keeps tests readable and behavior-oriented, and avoids brittle implementation-coupled tests.
 
 **Consequences:** Use `bun test` to run tests and Bun's coverage options for reporting. Coverage configuration remains in existing scripts; if new reporting needs configuration outside `src`/`tests`, document the recommendation instead of modifying project configuration.
+
+## ADR-015: Transactional Handoffs and Callback Reentrancy Guards
+
+**Context:** Validators, duplicate predicates, comparators, random sources, and factory callbacks are application-supplied code. Ownership release can change inputs seen by later validation, membership attachment can fail on non-extensible cards, and callbacks can mutate collections while an operation is computing a result.
+
+**Decision:** Keep mutation callbacks from committing stale state:
+
+- CardCollection tracks an internal state version bumped by structural and ownership mutations. `removeWhere`, `sort`, `shuffle`, and add/insert validation detect version changes during callbacks and throw instead of committing stale arrays.
+- Add/insert preflight checks membership attachment and owner writability, then rechecks membership and same-instance conflicts after all validation callbacks and immediately before committing.
+- `transferTo` (source to receiver), `Deck.deal`/`dealTo`, and factory-backed `Deck.reset` are transactional: failures during commit roll back previously accepted cards, restore original order, membership, and exact ownership.
+- `CardCollection#clone` and `Deck#clone` restore individual card owners after construction when `preserveOwner` is true.
+
+**Alternatives:** Trust callback purity; allow partial commits and document recovery; require reservation APIs on receivers.
+
+**Rationale:** Preserves the advertised atomic/no-partial-mutation invariants for built-in collections without sandboxing callbacks or forcing custom receivers into a complex reservation protocol. Rollback uses existing collection APIs and exact runtime owner/membership helpers.
+
+**Consequences:** Callbacks that mutate the same collection structurally now fail fast with `cards-utils:` errors. Custom `CardReceiver` implementations are expected to make `addMany` atomic or expose a `remove` method for rollback; built-in `CardCollection` and `Deck` already satisfy this. Rollback re-insertion can still fail if a stateful custom validator rejects previously accepted cards during restoration, so validators should be deterministic for the same card/owner state.
