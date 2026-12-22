@@ -1,0 +1,692 @@
+import { describe, expect, it } from 'bun:test';
+
+import { Card } from '../src/card';
+import {
+  CardCollection,
+  type CardCollectionOptions,
+  DEFAULT_DUPLICATE_POLICY,
+} from '../src/collection';
+
+function card(symbol: string, value: string, id?: string): Card<string, string> {
+  return new Card<string, string>({ symbol, value, id });
+}
+
+function makeThree(): Array<Card<string, string>> {
+  return [card('hearts', 'A'), card('spades', 'K'), card('hearts', '2')];
+}
+
+function seededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+
+  return () => {
+    state = (1664525 * state + 1013904223) >>> 0;
+
+    return state / 4294967296;
+  };
+}
+
+describe('CardCollection', () => {
+  describe('when constructed', () => {
+    it('starts empty by default with the documented default duplicate policy', () => {
+      const collection = new CardCollection();
+
+      expect(collection.size).toBe(0);
+      expect(collection.isEmpty).toBe(true);
+      expect(collection.owner).toBeUndefined();
+      expect(collection.duplicatePolicy).toBe(DEFAULT_DUPLICATE_POLICY);
+      expect(collection.comparator).toBeUndefined();
+      expect(collection.toArray()).toEqual([]);
+      expect(collection.first()).toBeUndefined();
+      expect(collection.last()).toBeUndefined();
+    });
+
+    it('populates initial cards and claims them for the collection owner', () => {
+      const cards = makeThree();
+      const collection = new CardCollection({ cards, owner: 'alice' });
+
+      expect(collection.size).toBe(3);
+      expect(collection.isEmpty).toBe(false);
+      expect(collection.owner).toBe('alice');
+      expect(collection.duplicatePolicy).toBe('reject-id');
+      expect(collection.toArray()).toEqual(cards);
+      expect(collection.toArray()).not.toBe(cards);
+      expect(cards[0].owner).toBe('alice');
+    });
+
+    it('rejects invalid options and initial card lists', () => {
+      expect(() => new CardCollection(null as unknown as CardCollectionOptions)).toThrow(TypeError);
+      expect(() => new CardCollection([] as unknown as CardCollectionOptions)).toThrow(TypeError);
+      expect(() => new CardCollection({ cards: 'nope' as unknown as Card[] })).toThrow(TypeError);
+      expect(
+        () =>
+          new CardCollection({
+            duplicatePolicy: 'invalid' as unknown as 'allow',
+          }),
+      ).toThrow(TypeError);
+      expect(
+        () =>
+          new CardCollection({
+            comparator: 'not-a-function' as unknown as () => number,
+          }),
+      ).toThrow(TypeError);
+      expect(
+        () =>
+          new CardCollection({
+            random: 'not-a-function' as unknown as () => number,
+          }),
+      ).toThrow(TypeError);
+      expect(
+        () =>
+          new CardCollection({
+            validator: 'not-a-function' as unknown as () => boolean,
+          }),
+      ).toThrow(TypeError);
+      expect(
+        () =>
+          new CardCollection({
+            areEquivalent: 'not-a-function' as unknown as () => boolean,
+          }),
+      ).toThrow(TypeError);
+    });
+  });
+
+  describe('when handling duplicates and validation', () => {
+    it('allows equivalent definitions and rejects duplicate physical identifiers by default', () => {
+      const collection = new CardCollection();
+      const first = card('hearts', 'A', 'id-1');
+      const second = card('hearts', 'A', 'id-2');
+
+      collection.add(first).add(second);
+
+      expect(collection.size).toBe(2);
+      expect(first.isEquivalentTo(second)).toBe(true);
+      expect(() => collection.add(card('spades', '2', 'id-1'))).toThrow(Error);
+      expect(collection.size).toBe(2);
+    });
+
+    it('allows all duplicate kinds when the policy is allow', () => {
+      const collection = new CardCollection({ duplicatePolicy: 'allow' });
+      const first = card('hearts', 'A', 'same');
+
+      collection
+        .add(first)
+        .add(card('hearts', 'A', 'same'))
+        .add(card('hearts', 'A', 'same'));
+
+      expect(collection.size).toBe(3);
+      expect(() => collection.add(first)).toThrow(Error);
+    });
+
+    it('rejects equivalent definitions when configured', () => {
+      const collection = new CardCollection({ duplicatePolicy: 'reject-equivalent' });
+
+      collection.add(card('hearts', 'A', 'one'));
+
+      expect(collection.canAdd(card('hearts', 'A', 'two'))).toBe(false);
+      expect(() => collection.add(card('hearts', 'A', 'two'))).toThrow(Error);
+      expect(collection.size).toBe(1);
+    });
+
+    it('supports a custom duplicate predicate', () => {
+      const collection = new CardCollection({
+        duplicatePolicy: (existing, incoming): boolean => existing.value === incoming.value,
+      });
+
+      collection.add(card('hearts', 'A'));
+
+      expect(collection.canAdd(card('spades', 'A'))).toBe(false);
+      expect(collection.canAdd(card('spades', 'K'))).toBe(true);
+      expect(() => collection.add(card('spades', 'A'))).toThrow(Error);
+    });
+
+    it('supports custom equivalence for reject-equivalent', () => {
+      const collection = new CardCollection({
+        duplicatePolicy: 'reject-equivalent',
+        areEquivalent: (existing, incoming): boolean => existing.value === incoming.value,
+      });
+
+      collection.add(card('hearts', 'A'));
+
+      expect(collection.canAdd(card('spades', 'A'))).toBe(false);
+      expect(collection.canAdd(card('spades', 'K'))).toBe(true);
+    });
+
+    it('rejects the same card instance regardless of policy', () => {
+      const collection = new CardCollection({ duplicatePolicy: 'allow' });
+      const first = card('hearts', 'A');
+
+      collection.add(first);
+
+      expect(collection.canAdd(first)).toBe(false);
+      expect(() => collection.add(first)).toThrow(Error);
+    });
+
+    it('prevents the same physical instance from belonging to multiple collections', () => {
+      const first = new CardCollection();
+      const second = new CardCollection();
+      const item = card('hearts', 'A');
+
+      first.add(item);
+
+      expect(() => second.add(item)).toThrow(Error);
+      expect(() => second.insert(0, item)).toThrow(Error);
+      expect(second.size).toBe(0);
+      expect(first.has(item)).toBe(true);
+
+      first.remove(item);
+      second.add(item);
+
+      expect(second.has(item)).toBe(true);
+      expect(first.has(item)).toBe(false);
+
+      second.discard(item);
+      first.add(item);
+
+      expect(first.has(item)).toBe(true);
+    });
+
+    it('applies a validator and reports rejection without mutating', () => {
+      const collection = new CardCollection({
+        validator: (candidate): boolean => candidate.value !== 'blocked',
+      });
+
+      expect(collection.canAdd(card('hearts', 'allowed'))).toBe(true);
+      expect(collection.canAdd(card('hearts', 'blocked'))).toBe(false);
+      expect(() => collection.add(card('hearts', 'blocked'))).toThrow(Error);
+      expect(collection.size).toBe(0);
+    });
+
+    it('validates batches sequentially and atomically', () => {
+      const collection = new CardCollection({ duplicatePolicy: 'reject-id' });
+      const first = card('hearts', 'A', 'dup');
+      const second = card('spades', 'K', 'dup');
+
+      expect(collection.canAddMany([card('hearts', 'A', 'x'), card('hearts', 'A', 'x')])).toBe(
+        false,
+      );
+      expect(collection.canAddMany([first, second])).toBe(false);
+      expect(() => collection.addMany([first, second, card('clubs', '2')])).toThrow(Error);
+      expect(collection.size).toBe(0);
+      expect(collection.has(first)).toBe(false);
+    });
+
+    it('treats non-array and non-card values as rejected by canAddMany', () => {
+      const collection = new CardCollection();
+
+      expect(collection.canAddMany('nope' as unknown as Card[])).toBe(false);
+      expect(collection.canAddMany([{} as unknown as Card])).toBe(false);
+      expect(() => collection.addMany('nope' as unknown as Card[])).toThrow(TypeError);
+      expect(() => collection.addMany([{} as unknown as Card])).toThrow(TypeError);
+    });
+
+    it('canAdd checks a single card', () => {
+      const collection = new CardCollection();
+
+      expect(collection.canAdd(card('hearts', 'A'))).toBe(true);
+      expect(collection.canAdd({} as unknown as Card)).toBe(false);
+    });
+  });
+
+  describe('when adding, inserting and removing cards', () => {
+    it('adds multiple cards and allows chaining', () => {
+      const collection = new CardCollection();
+      const cards = makeThree();
+
+      expect(collection.addMany(cards)).toBe(collection);
+      expect(collection.size).toBe(3);
+      expect(collection.toArray()).toEqual(cards);
+      expect(collection.add).toBeTypeOf('function');
+    });
+
+    it('inserts cards at boundaries and middle positions', () => {
+      const collection = new CardCollection();
+      const [first, second, third] = makeThree();
+
+      collection.insert(0, first);
+      collection.insertMany(1, [second, third]);
+      collection.insert(0, card('clubs', '2'));
+
+      expect(collection.map((item) => item.symbol)).toEqual([
+        'clubs',
+        'hearts',
+        'spades',
+        'hearts',
+      ]);
+      expect(() => collection.insert(-1, card('hearts', '3'))).toThrow(RangeError);
+      expect(() => collection.insert(collection.size + 1, card('hearts', '3'))).toThrow(RangeError);
+      expect(() => collection.insert(1.5, card('hearts', '3'))).toThrow(RangeError);
+      expect(() => collection.insertMany(0, 'nope' as unknown as Card[])).toThrow(TypeError);
+    });
+
+    it('leaves the collection unchanged when insertion fails validation', () => {
+      const collection = new CardCollection({ duplicatePolicy: 'reject-id' });
+      const existing = card('hearts', 'A', 'same');
+
+      collection.add(existing);
+
+      expect(() =>
+        collection.insertMany(0, [card('spades', 'K', 'ok'), card('clubs', '2', 'same')]),
+      ).toThrow(Error);
+      expect(collection.toArray()).toEqual([existing]);
+    });
+
+    it('retrieves cards by index and handles bounds', () => {
+      const collection = new CardCollection({ cards: makeThree() });
+
+      expect(collection.get(0).symbol).toBe('hearts');
+      expect(collection.get(2).value).toBe('2');
+      expect(collection.first()?.value).toBe('A');
+      expect(collection.last()?.value).toBe('2');
+      expect(() => collection.get(-1)).toThrow(RangeError);
+      expect(() => collection.get(3)).toThrow(RangeError);
+      expect(() => collection.get(0.5)).toThrow(RangeError);
+    });
+
+    it('removes cards by instance, id, index, and predicate', () => {
+      const collection = new CardCollection({ owner: 'alice' });
+      const first = card('hearts', 'A', 'a');
+      const second = card('spades', 'K', 'k');
+      const third = card('hearts', '2', '2');
+
+      collection.addMany([first, second, third]);
+
+      expect(collection.remove(card('clubs', '2'))).toBeUndefined();
+      expect(collection.remove(first)).toBe(first);
+      expect(first.owner).toBeUndefined();
+      expect(collection.removeById('missing')).toBeUndefined();
+      expect(collection.removeById('k')).toBe(second);
+      expect(second.owner).toBeUndefined();
+      expect(collection.removeAt(0)).toBe(third);
+      expect(third.owner).toBeUndefined();
+      expect(() => collection.removeAt(0)).toThrow(RangeError);
+
+      const fourth = card('clubs', '3', '3');
+      const fifth = card('clubs', '4', '4');
+
+      collection.addMany([fourth, fifth]);
+      expect(collection.removeWhere((item) => item.value === '4')).toEqual([fifth]);
+      expect(fifth.owner).toBeUndefined();
+      expect(collection.toArray()).toEqual([fourth]);
+    });
+
+    it('clears ownership and cards on clear', () => {
+      const collection = new CardCollection({ owner: 'alice' });
+      const cards = makeThree();
+
+      collection.addMany(cards);
+      expect(collection.clear()).toBe(collection);
+      expect(collection.size).toBe(0);
+      expect(collection.isEmpty).toBe(true);
+      for (const item of cards) {
+        expect(item.owner).toBeUndefined();
+      }
+    });
+
+    it('discards cards and clears ownership even for unowned collections', () => {
+      const collection = new CardCollection();
+      const [first, second] = makeThree();
+
+      collection.addMany([first, second]);
+      first.assignOwner('someone');
+
+      expect(collection.discard(first)).toEqual([first]);
+      expect(first.owner).toBeUndefined();
+      expect(collection.toArray()).toEqual([second]);
+      expect(collection.discard([second])).toEqual([second]);
+      expect(collection.discard([])).toEqual([]);
+
+      expect(() => collection.discard(first)).toThrow(Error);
+      expect(() => collection.discard([second, second])).toThrow(Error);
+      expect(() => collection.discard({} as unknown as Card)).toThrow(TypeError);
+      expect(() => collection.discard([{} as unknown as Card])).toThrow(TypeError);
+      expect(() => collection.discard('nope' as unknown as Card[])).toThrow(TypeError);
+    });
+  });
+
+  describe('when searching and iterating', () => {
+    it('finds, filters, checks, maps, and iterates in order', () => {
+      const collection = new CardCollection({ cards: makeThree() });
+
+      expect(collection.find((item) => item.value === 'K')?.symbol).toBe('spades');
+      expect(collection.find(() => false)).toBeUndefined();
+      expect(collection.findById('missing')).toBeUndefined();
+      expect(collection.findById('nope')).toBeUndefined();
+      expect(collection.has(collection.get(0))).toBe(true);
+      expect(collection.has(card('hearts', 'A'))).toBe(false);
+      expect(collection.hasId('missing')).toBe(false);
+      expect(collection.filter((item) => item.symbol === 'hearts').length).toBe(2);
+      expect(collection.some((item) => item.value === 'A')).toBe(true);
+      expect(collection.some(() => false)).toBe(false);
+      expect(collection.every((item) => item.symbol.length > 0)).toBe(true);
+      expect(collection.every((item) => item.symbol === 'hearts')).toBe(false);
+      expect(collection.map((item, index) => `${index}:${item.value}`)).toEqual([
+        '0:A',
+        '1:K',
+        '2:2',
+      ]);
+
+      const visited: string[] = [];
+
+      collection.forEach((item, index) => visited.push(`${index}:${item.value}`));
+      expect(visited).toEqual(['0:A', '1:K', '2:2']);
+    });
+
+    it('rejects non-function callbacks and invalid ids', () => {
+      const collection = new CardCollection({ cards: makeThree() });
+
+      expect(() => collection.forEach(null as unknown as () => void)).toThrow(TypeError);
+      expect(() => collection.map('nope' as unknown as () => void)).toThrow(TypeError);
+      expect(() => collection.filter('nope' as unknown as () => boolean)).toThrow(TypeError);
+      expect(() => collection.find('nope' as unknown as () => boolean)).toThrow(TypeError);
+      expect(() => collection.some('nope' as unknown as () => boolean)).toThrow(TypeError);
+      expect(() => collection.every('nope' as unknown as () => boolean)).toThrow(TypeError);
+      expect(() => collection.removeWhere('nope' as unknown as () => boolean)).toThrow(TypeError);
+      expect(() => collection.findById('')).toThrow(TypeError);
+      expect(() => collection.findById(2 as unknown as string)).toThrow(TypeError);
+      expect(() => collection.hasId('')).toThrow(TypeError);
+    });
+  });
+
+  describe('when ordering cards', () => {
+    it('shuffles deterministically with an injectable random source', () => {
+      const cards = makeThree();
+      const collection = new CardCollection({
+        cards,
+        random: seededRandom(42),
+      });
+
+      const before = collection.toArray();
+
+      expect(collection.shuffle()).toBe(collection);
+      expect(collection.size).toBe(3);
+      expect(
+        collection
+          .toArray()
+          .slice()
+          .sort((a, b) => a.value.localeCompare(b.value)),
+      ).toEqual(before.slice().sort((a, b) => a.value.localeCompare(b.value)));
+
+      const firstRandom = seededRandom(7);
+      const secondRandom = seededRandom(7);
+      const first = new CardCollection({ cards: makeThree(), random: firstRandom }).shuffle();
+      const second = new CardCollection({ cards: makeThree(), random: secondRandom }).shuffle();
+
+      expect(first.toArray().map((item) => item.value)).toEqual(
+        second.toArray().map((item) => item.value),
+      );
+    });
+
+    it('handles empty and single-card shuffles and validates random values', () => {
+      const empty = new CardCollection();
+
+      expect(empty.shuffle()).toBe(empty);
+
+      const single = new CardCollection({ cards: [card('hearts', 'A')] });
+
+      expect(single.shuffle().size).toBe(1);
+      expect(() =>
+        new CardCollection({ cards: makeThree(), random: (): number => 1 }).shuffle(),
+      ).toThrow(RangeError);
+      expect(() =>
+        new CardCollection({ cards: makeThree(), random: (): number => -0.1 }).shuffle(),
+      ).toThrow(RangeError);
+      expect(() =>
+        new CardCollection({ cards: makeThree(), random: (): number => Number.NaN }).shuffle(),
+      ).toThrow(RangeError);
+      expect(() =>
+        new CardCollection({ cards: makeThree(), random: (): number => Infinity }).shuffle(),
+      ).toThrow(RangeError);
+    });
+
+    it('sorts stably with explicit and configured comparators', () => {
+      const cards = [card('hearts', 'A'), card('spades', 'K'), card('clubs', 'A')];
+      const collection = new CardCollection({ cards });
+      const byValue = (left: Card<string, string>, right: Card<string, string>): number =>
+        left.value.localeCompare(right.value);
+
+      expect(collection.sort(byValue)).toBe(collection);
+      expect(collection.toArray().map((item) => `${item.value}:${item.symbol}`)).toEqual([
+        'A:hearts',
+        'A:clubs',
+        'K:spades',
+      ]);
+
+      const configured = new CardCollection({
+        cards: [card('hearts', 'A'), card('spades', 'K')],
+        comparator: (left, right): number => right.value.localeCompare(left.value),
+      });
+
+      configured.sort();
+      expect(configured.toArray().map((item) => item.value)).toEqual(['K', 'A']);
+
+      expect(() => new CardCollection().sort()).toThrow(TypeError);
+      expect(() =>
+        new CardCollection({
+          cards: [card('hearts', 'A'), card('spades', 'K')],
+        }).sort('nope' as unknown as () => number),
+      ).toThrow(TypeError);
+      expect(() =>
+        new CardCollection({
+          cards: [card('hearts', 'A'), card('spades', 'K')],
+        }).sort(() => Number.NaN),
+      ).toThrow(TypeError);
+      expect(() =>
+        new CardCollection({
+          cards: [card('hearts', 'A'), card('spades', 'K')],
+        }).sort(() => Infinity),
+      ).toThrow(TypeError);
+    });
+
+    it('reverses and cuts cards while validating cut positions', () => {
+      const collection = new CardCollection({ cards: makeThree() });
+
+      expect(collection.reverse()).toBe(collection);
+      expect(collection.toArray().map((item) => item.value)).toEqual(['2', 'K', 'A']);
+      expect(collection.cut(0)).toBe(collection);
+      expect(collection.cut(3)).toBe(collection);
+      expect(
+        collection
+          .cut(1)
+          .toArray()
+          .map((item) => item.value),
+      ).toEqual(['K', 'A', '2']);
+      expect(() => collection.cut(-1)).toThrow(RangeError);
+      expect(() => collection.cut(4)).toThrow(RangeError);
+      expect(() => collection.cut(1.5)).toThrow(RangeError);
+    });
+
+    it('groups cards by custom key, symbol, value, and category', () => {
+      const collection = new CardCollection({
+        cards: [
+          new Card({ symbol: 'hearts', value: 'A', category: 'red' }),
+          new Card({ symbol: 'spades', value: 'K', category: 'black' }),
+          new Card({ symbol: 'hearts', value: '2', category: 'red' }),
+        ],
+      });
+
+      const bySymbol = collection.groupBySymbol();
+
+      expect(bySymbol.map((group) => group.key)).toEqual(['hearts', 'spades']);
+      expect(bySymbol[0].cards.length).toBe(2);
+      expect(bySymbol[1].cards.length).toBe(1);
+
+      expect(collection.groupByValue().map((group) => group.key)).toEqual(['A', 'K', '2']);
+      expect(collection.groupByCategory().map((group) => group.key)).toEqual(['red', 'black']);
+
+      const custom = collection.groupBy((item, index) => (index === 0 ? Number.NaN : item.value));
+
+      expect(custom.length).toBe(3);
+      expect(
+        collection.groupBy((item) => {
+          if (item.symbol === 'hearts') {
+            return Number.NaN;
+          }
+
+          return 'black';
+        }).length,
+      ).toBe(2);
+      expect(() => collection.groupBy('nope' as unknown as () => string)).toThrow(TypeError);
+    });
+  });
+
+  describe('when managing collection ownership and transfers', () => {
+    it('assigns and clears an owner across current cards', () => {
+      const cards = makeThree();
+      const collection = new CardCollection({ cards });
+
+      expect(collection.assignOwner('alice')).toBe(collection);
+      expect(collection.owner).toBe('alice');
+      expect(cards.every((item) => item.owner === 'alice')).toBe(true);
+
+      const outsider = card('clubs', '2');
+
+      outsider.assignOwner('bob');
+      collection.add(outsider);
+      expect(outsider.owner).toBe('alice');
+
+      expect(collection.clearOwner()).toBe(collection);
+      expect(collection.owner).toBeUndefined();
+      expect(cards.every((item) => item.owner === undefined)).toBe(true);
+
+      expect(() => collection.assignOwner(undefined as unknown as string)).toThrow(TypeError);
+    });
+
+    it('leaves cards owned by another owner untouched when clearing collection ownership', () => {
+      const collection = new CardCollection({ owner: 'alice' });
+      const first = card('hearts', 'A');
+
+      collection.add(first);
+
+      const manual = card('spades', 'K');
+
+      collection.add(manual);
+      manual.assignOwner('bob');
+      collection.clearOwner();
+
+      expect(manual.owner).toBe('bob');
+    });
+
+    it('transfers cards between collections and updates ownership', () => {
+      const source = new CardCollection({ owner: 'alice' });
+      const target = new CardCollection({ owner: 'bob' });
+      const [first, second, third] = makeThree();
+
+      source.addMany([first, second, third]);
+
+      const moved = source.transferTo(target, [first, second]);
+
+      expect(moved).toEqual([first, second]);
+      expect(source.toArray()).toEqual([third]);
+      expect(target.toArray()).toEqual([first, second]);
+      expect(first.owner).toBe('bob');
+      expect(second.owner).toBe('bob');
+      expect(third.owner).toBe('alice');
+    });
+
+    it('transfers a single card and rejects invalid transfers atomically', () => {
+      const source = new CardCollection();
+      const target = new CardCollection({ duplicatePolicy: 'reject-id' });
+      const first = card('hearts', 'A', 'a');
+      const second = card('spades', 'K', 'a');
+
+      source.addMany([first, card('clubs', '2')]);
+      target.add(second);
+
+      expect(() => source.transferTo(source, first)).toThrow(Error);
+      expect(() => source.transferTo({} as unknown as CardCollection, first)).toThrow(TypeError);
+      expect(() => source.transferTo(target, first)).toThrow(Error);
+      expect(source.has(first)).toBe(true);
+      expect(target.has(first)).toBe(false);
+      expect(() => source.transferTo(target, card('diamonds', '4'))).toThrow(Error);
+      expect(() => source.transferTo(target, [first, first])).toThrow(Error);
+      expect(() => source.transferTo(target, {} as Card)).toThrow(TypeError);
+
+      const other = new CardCollection();
+
+      expect(() => source.transferTo(other, target.get(0))).toThrow(Error);
+
+      const movedCard = source.get(0);
+
+      expect(source.transferTo(other, movedCard)).toEqual([movedCard]);
+      expect(other.has(movedCard)).toBe(true);
+      expect(source.has(movedCard)).toBe(false);
+    });
+
+    it('does not mutate source when the target rejects cards', () => {
+      const source = new CardCollection();
+      const target = new CardCollection({ validator: (): boolean => false });
+      const first = card('hearts', 'A');
+
+      source.add(first);
+
+      expect(() => source.transferTo(target, first)).toThrow(Error);
+      expect(source.toArray()).toEqual([first]);
+      expect(target.size).toBe(0);
+    });
+  });
+
+  describe('when cloning and serializing', () => {
+    it('clones cards and configuration independently without preserving ids or owners by default', () => {
+      const original = new CardCollection({
+        cards: [
+          new Card({
+            symbol: 'hearts',
+            value: 'A',
+            id: 'one',
+            attributes: { tags: ['x'] } as Record<string, unknown>,
+          }),
+        ],
+        owner: 'alice',
+        duplicatePolicy: 'reject-equivalent',
+        comparator: (left, right): number => left.value.localeCompare(right.value),
+        random: seededRandom(1),
+        validator: (): boolean => true,
+      });
+      const clone = original.clone();
+
+      expect(clone).not.toBe(original);
+      expect(clone.size).toBe(1);
+      expect(clone.owner).toBeUndefined();
+      expect(clone.get(0)).not.toBe(original.get(0));
+      expect(clone.get(0).isEquivalentTo(original.get(0))).toBe(true);
+      expect(clone.get(0).id).toBeUndefined();
+      expect(clone.get(0).owner).toBeUndefined();
+      expect(clone.duplicatePolicy).toBe('reject-equivalent');
+      expect(clone.comparator).toBe(original.comparator);
+      expect(clone.duplicatePolicy).toBe('reject-equivalent');
+      expect(
+        clone.canAdd(new Card({ symbol: 'hearts', value: 'A', attributes: { tags: ['x'] } })),
+      ).toBe(false);
+
+      clone.get(0).assignOwner('bob');
+      expect(original.get(0).owner).toBe('alice');
+    });
+
+    it('can preserve ids and owners when cloning', () => {
+      const original = new CardCollection({
+        cards: [card('hearts', 'A', 'one')],
+        owner: 'alice',
+      });
+      const clone = original.clone({ preserveId: true, preserveOwner: true });
+
+      expect(clone.owner).toBe('alice');
+      expect(clone.get(0).id).toBe('one');
+      expect(clone.get(0).owner).toBe('alice');
+      expect(() => original.clone(null as unknown as Record<string, boolean>)).toThrow(TypeError);
+    });
+
+    it('serializes cards as plain snapshots', () => {
+      const original = new CardCollection({
+        cards: [
+          new Card({ symbol: 'hearts', value: 'A', id: 'one' }),
+          new Card({ symbol: 'spades', value: 'K', attributes: { x: 1 } }),
+        ],
+      });
+
+      expect(original.toJSON()).toEqual([
+        { symbol: 'hearts', value: 'A', id: 'one' },
+        { symbol: 'spades', value: 'K', attributes: { x: 1 } },
+      ]);
+    });
+  });
+});

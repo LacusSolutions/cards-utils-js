@@ -1,0 +1,1286 @@
+import {
+  type AnyCard,
+  attachCardToCollection,
+  Card,
+  type CardCloneOptions,
+  type CardData,
+  detachCardFromCollection,
+  getCardCollection,
+} from './card';
+import { isFiniteNumber, isInteger, isNonEmptyString, isObject, sameValueZero } from './utils';
+
+/**
+ * Policy controlling which duplicate cards a collection accepts.
+ */
+export type DuplicatePolicy<TCard extends AnyCard = AnyCard> =
+  'allow' | 'reject-equivalent' | 'reject-id' | ((existing: TCard, incoming: TCard) => boolean);
+
+/**
+ * Comparator used to order cards. Negative, zero, or positive like
+ * `Array#sort`.
+ */
+export type CardComparator<TCard extends AnyCard = AnyCard> = (left: TCard, right: TCard) => number;
+
+/**
+ * Predicate checking whether two cards share a logical definition.
+ */
+export type CardEquivalence<TCard extends AnyCard = AnyCard> = (
+  left: TCard,
+  right: TCard,
+) => boolean;
+
+/**
+ * Predicate validating a card before it enters a collection.
+ */
+export type CardValidator<TCard extends AnyCard = AnyCard> = (card: TCard) => boolean;
+
+/**
+ * Injectable random number source returning values in `[0, 1)`.
+ */
+export type RandomSource = () => number;
+
+/**
+ * Predicate used by filtering and searching operations.
+ */
+export type CardPredicate<TCard extends AnyCard = AnyCard> = (
+  card: TCard,
+  index: number,
+) => boolean;
+
+/**
+ * Callback invoked while iterating over cards.
+ */
+export type CardCallback<TCard extends AnyCard = AnyCard> = (card: TCard, index: number) => void;
+
+/**
+ * Options for constructing a card collection or deck.
+ */
+export interface CardCollectionOptions<TCard extends AnyCard = AnyCard, TOwner = unknown> {
+  /**
+   * Logical equivalence predicate used by `'reject-equivalent'`.
+   */
+  areEquivalent?: CardEquivalence<TCard>;
+  /**
+   * Initial cards.
+   */
+  cards?: readonly TCard[];
+  /**
+   * Default comparator used by `sort()` when no explicit comparator is passed.
+   */
+  comparator?: CardComparator<TCard>;
+  /**
+   * Duplicate policy. Defaults to `'reject-id'`.
+   */
+  duplicatePolicy?: DuplicatePolicy<TCard>;
+  /**
+   * Owner claimed by cards in this collection.
+   */
+  owner?: TOwner;
+  /**
+   * Random source used by `shuffle()`. Defaults to `Math.random`.
+   */
+  random?: RandomSource;
+  /**
+   * Validator applied to cards added to the collection.
+   */
+  validator?: CardValidator<TCard>;
+}
+
+/**
+ * Options controlling what a collection clone keeps.
+ */
+export interface CollectionCloneOptions {
+  /**
+   * Keep card physical identifiers. Defaults to `false`.
+   */
+  preserveId?: boolean;
+  /**
+   * Keep the collection owner and card ownership. Defaults to `false`.
+   */
+  preserveOwner?: boolean;
+}
+
+/**
+ * A group produced by `groupBy()` and its key-specific helpers.
+ */
+export interface CardGroup<TKey, TCard extends AnyCard = AnyCard> {
+  /**
+   * Cards assigned to the group, in original order.
+   */
+  cards: TCard[];
+  /**
+   * Group key.
+   */
+  key: TKey;
+}
+
+/**
+ * Structural contract for a collection that can accept cards.
+ */
+export interface CardReceiver<TCard extends AnyCard = AnyCard> {
+  /**
+   * Adds a batch of cards.
+   *
+   * @param cards Cards to add.
+   * @returns Any value.
+   */
+  addMany(cards: readonly TCard[]): unknown;
+  /**
+   * Checks whether a batch of cards could be added.
+   *
+   * @param cards Cards to test.
+   * @returns Whether all cards would be accepted.
+   */
+  canAddMany(cards: readonly TCard[]): boolean;
+}
+
+/**
+ * Default duplicate policy: physical identifiers must be unique when present.
+ */
+export const DEFAULT_DUPLICATE_POLICY = 'reject-id' as const;
+
+/**
+ * A mutable, ordered collection of card instances. Serves as the shared base
+ * for decks and can be used directly as a hand, pile, or zone.
+ */
+export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
+  protected _cards: TCard[];
+
+  protected _owner: TOwner | undefined;
+
+  protected _duplicatePolicy: DuplicatePolicy<TCard>;
+
+  protected _areEquivalent: CardEquivalence<TCard>;
+
+  protected _comparator: CardComparator<TCard> | undefined;
+
+  protected _random: RandomSource;
+
+  protected _validator: CardValidator<TCard> | undefined;
+
+  /**
+   * Creates a collection.
+   *
+   * @param options Collection options.
+   */
+  public constructor(options: CardCollectionOptions<TCard, TOwner> = {}) {
+    if (!isObject(options) || Array.isArray(options)) {
+      throw new TypeError('cards-utils: collection options must be an object');
+    }
+
+    this._cards = [];
+    this._owner = options.owner;
+    this._duplicatePolicy = this._resolveDuplicatePolicy(options.duplicatePolicy);
+    this._areEquivalent = this._resolveEquivalence(options.areEquivalent);
+    this._comparator = this._resolveOptionalFunction(options.comparator, 'comparator');
+    this._random = this._resolveOptionalFunction(options.random, 'random') ?? Math.random;
+    this._validator = this._resolveOptionalFunction(options.validator, 'validator');
+
+    if (options.cards !== undefined) {
+      if (!Array.isArray(options.cards)) {
+        throw new TypeError('cards-utils: initial cards must be an array');
+      }
+
+      this.addMany(options.cards);
+    }
+  }
+
+  /**
+   * Number of cards in the collection.
+   */
+  public get size(): number {
+    return this._cards.length;
+  }
+
+  /**
+   * Whether the collection has no cards.
+   */
+  public get isEmpty(): boolean {
+    return this._cards.length === 0;
+  }
+
+  /**
+   * Collection owner, if any.
+   */
+  public get owner(): TOwner | undefined {
+    return this._owner;
+  }
+
+  /**
+   * Active duplicate policy.
+   */
+  public get duplicatePolicy(): DuplicatePolicy<TCard> {
+    return this._duplicatePolicy;
+  }
+
+  /**
+   * Default comparator, if configured.
+   */
+  public get comparator(): CardComparator<TCard> | undefined {
+    return this._comparator;
+  }
+
+  /**
+   * Logical equivalence predicate.
+   */
+  public get areEquivalent(): CardEquivalence<TCard> {
+    return this._areEquivalent;
+  }
+
+  /**
+   * Configured random source.
+   */
+  public get random(): RandomSource {
+    return this._random;
+  }
+
+  /**
+   * Configured validator, if any.
+   */
+  public get validator(): CardValidator<TCard> | undefined {
+    return this._validator;
+  }
+
+  /**
+   * Returns a defensive shallow copy of the card array.
+   *
+   * @returns A new array containing the same card instances.
+   */
+  public toArray(): TCard[] {
+    return this._cards.slice();
+  }
+
+  /**
+   * Retrieves the card at an index.
+   *
+   * @param index Zero-based index.
+   * @returns The card at the index.
+   */
+  public get(index: number): TCard {
+    this._assertIndex(index, false);
+
+    return this._cards[index];
+  }
+
+  /**
+   * Returns the first card, if any.
+   *
+   * @returns The first card or `undefined`.
+   */
+  public first(): TCard | undefined {
+    return this._cards[0];
+  }
+
+  /**
+   * Returns the last card, if any.
+   *
+   * @returns The last card or `undefined`.
+   */
+  public last(): TCard | undefined {
+    return this._cards[this._cards.length - 1];
+  }
+
+  /**
+   * Iterates over cards in order.
+   *
+   * @param callback Callback receiving each card and index.
+   */
+  public forEach(callback: CardCallback<TCard>): void {
+    this._assertFunction(callback, 'callback');
+
+    for (let index = 0; index < this._cards.length; index += 1) {
+      callback(this._cards[index], index);
+    }
+  }
+
+  /**
+   * Maps cards to a new array.
+   *
+   * @param callback Transformation callback.
+   * @returns Array of mapped values.
+   */
+  public map<TResult>(callback: (card: TCard, index: number) => TResult): TResult[] {
+    this._assertFunction(callback, 'callback');
+
+    const results: TResult[] = [];
+
+    for (let index = 0; index < this._cards.length; index += 1) {
+      results.push(callback(this._cards[index], index));
+    }
+
+    return results;
+  }
+
+  /**
+   * Filters cards into a new array.
+   *
+   * @param predicate Predicate receiving each card and index.
+   * @returns Matching card instances.
+   */
+  public filter(predicate: CardPredicate<TCard>): TCard[] {
+    this._assertFunction(predicate, 'predicate');
+
+    const matches: TCard[] = [];
+
+    for (let index = 0; index < this._cards.length; index += 1) {
+      const card = this._cards[index];
+
+      if (predicate(card, index)) {
+        matches.push(card);
+      }
+    }
+
+    return matches;
+  }
+
+  /**
+   * Finds the first card matching a predicate.
+   *
+   * @param predicate Predicate receiving each card and index.
+   * @returns The matching card or `undefined`.
+   */
+  public find(predicate: CardPredicate<TCard>): TCard | undefined {
+    this._assertFunction(predicate, 'predicate');
+
+    for (let index = 0; index < this._cards.length; index += 1) {
+      const card = this._cards[index];
+
+      if (predicate(card, index)) {
+        return card;
+      }
+    }
+
+    return undefined;
+  }
+
+  /**
+   * Finds a card by physical identifier.
+   *
+   * @param id Non-empty card identifier.
+   * @returns The matching card or `undefined`.
+   */
+  public findById(id: string): TCard | undefined {
+    if (!isNonEmptyString(id)) {
+      throw new TypeError('cards-utils: card id must be a non-empty string');
+    }
+
+    for (const card of this._cards) {
+      if (card.id === id) {
+        return card;
+      }
+    }
+
+    return undefined;
+  }
+
+  /**
+   * Checks whether a card instance is in the collection.
+   *
+   * @param card Card instance.
+   * @returns Whether the exact instance is present.
+   */
+  public has(card: TCard): boolean {
+    return this._cards.indexOf(card) !== -1;
+  }
+
+  /**
+   * Checks whether a card with a physical identifier is in the collection.
+   *
+   * @param id Non-empty card identifier.
+   * @returns Whether a matching card is present.
+   */
+  public hasId(id: string): boolean {
+    return this.findById(id) !== undefined;
+  }
+
+  /**
+   * Checks whether any card matches a predicate.
+   *
+   * @param predicate Predicate receiving each card and index.
+   * @returns Whether at least one card matches.
+   */
+  public some(predicate: CardPredicate<TCard>): boolean {
+    this._assertFunction(predicate, 'predicate');
+
+    for (let index = 0; index < this._cards.length; index += 1) {
+      if (predicate(this._cards[index], index)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Checks whether every card matches a predicate.
+   *
+   * @param predicate Predicate receiving each card and index.
+   * @returns Whether all cards match (true for an empty collection).
+   */
+  public every(predicate: CardPredicate<TCard>): boolean {
+    this._assertFunction(predicate, 'predicate');
+
+    for (let index = 0; index < this._cards.length; index += 1) {
+      if (!predicate(this._cards[index], index)) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * Checks whether a card can be added without mutating the collection.
+   *
+   * @param card Card to test.
+   * @returns Whether the card would be accepted.
+   */
+  public canAdd(card: TCard): boolean {
+    return this.canAddMany([card]);
+  }
+
+  /**
+   * Checks whether a batch of cards can be added without mutating the
+   * collection. The batch is evaluated sequentially against the current cards.
+   *
+   * @param cards Cards to test.
+   * @returns Whether all cards would be accepted.
+   */
+  public canAddMany(cards: readonly TCard[]): boolean {
+    if (!Array.isArray(cards)) {
+      return false;
+    }
+
+    const planned = this._cards.slice();
+
+    for (const card of cards) {
+      if (!(card instanceof Card)) {
+        return false;
+      }
+
+      const incoming = card as TCard;
+
+      if (planned.indexOf(incoming) !== -1) {
+        return false;
+      }
+
+      if (this._validator !== undefined && !this._validator(incoming)) {
+        return false;
+      }
+
+      if (this._findDuplicate(incoming, planned) !== undefined) {
+        return false;
+      }
+
+      planned.push(incoming);
+    }
+
+    return true;
+  }
+
+  /**
+   * Adds a card to the end of the collection.
+   *
+   * @param card Card instance.
+   * @returns This collection for chaining.
+   */
+  public add(card: TCard): this {
+    return this.addMany([card]);
+  }
+
+  /**
+   * Adds multiple cards atomically. If any card is rejected, none are added.
+   *
+   * @param cards Card instances.
+   * @returns This collection for chaining.
+   */
+  public addMany(cards: readonly TCard[]): this {
+    if (!Array.isArray(cards)) {
+      throw new TypeError('cards-utils: cards must be an array');
+    }
+
+    const planned = this._cards.slice();
+
+    for (const card of cards) {
+      this._assertCardCanJoin(card, planned);
+      planned.push(card);
+    }
+
+    for (const card of cards) {
+      this._commitAdd(card);
+    }
+
+    return this;
+  }
+
+  /**
+   * Inserts a card at a specific position.
+   *
+   * @param index Insertion index from `0` through the collection size.
+   * @param card Card instance.
+   * @returns This collection for chaining.
+   */
+  public insert(index: number, card: TCard): this {
+    return this.insertMany(index, [card]);
+  }
+
+  /**
+   * Inserts multiple cards at a specific position atomically.
+   *
+   * @param index Insertion index from `0` through the collection size.
+   * @param cards Card instances.
+   * @returns This collection for chaining.
+   */
+  public insertMany(index: number, cards: readonly TCard[]): this {
+    if (!Array.isArray(cards)) {
+      throw new TypeError('cards-utils: cards must be an array');
+    }
+
+    this._assertIndex(index, true);
+
+    const planned = this._cards.slice();
+
+    for (const card of cards) {
+      this._assertCardCanJoin(card, planned);
+      planned.push(card);
+    }
+
+    for (let cardIndex = 0; cardIndex < cards.length; cardIndex += 1) {
+      const card = cards[cardIndex];
+
+      this._claimCard(card);
+      attachCardToCollection(card, this);
+      this._cards.splice(index + cardIndex, 0, card);
+    }
+
+    return this;
+  }
+
+  /**
+   * Removes a card by instance.
+   *
+   * @param card Card instance.
+   * @returns The removed card or `undefined` when absent.
+   */
+  public remove(card: TCard): TCard | undefined {
+    const index = this._cards.indexOf(card);
+
+    if (index === -1) {
+      return undefined;
+    }
+
+    this._cards.splice(index, 1);
+    this._releaseCard(card);
+
+    return card;
+  }
+
+  /**
+   * Removes a card by physical identifier.
+   *
+   * @param id Non-empty card identifier.
+   * @returns The removed card or `undefined` when absent.
+   */
+  public removeById(id: string): TCard | undefined {
+    const card = this.findById(id);
+
+    if (card === undefined) {
+      return undefined;
+    }
+
+    return this.remove(card);
+  }
+
+  /**
+   * Removes the card at an index.
+   *
+   * @param index Zero-based index.
+   * @returns The removed card.
+   */
+  public removeAt(index: number): TCard {
+    this._assertIndex(index, false);
+
+    const removed = this._cards.splice(index, 1)[0];
+
+    this._releaseCard(removed);
+
+    return removed;
+  }
+
+  /**
+   * Removes every card matching a predicate.
+   *
+   * @param predicate Predicate receiving each card and index.
+   * @returns Removed card instances in their original order.
+   */
+  public removeWhere(predicate: CardPredicate<TCard>): TCard[] {
+    this._assertFunction(predicate, 'predicate');
+
+    const kept: TCard[] = [];
+    const removed: TCard[] = [];
+
+    for (let index = 0; index < this._cards.length; index += 1) {
+      const card = this._cards[index];
+
+      if (predicate(card, index)) {
+        removed.push(card);
+      } else {
+        kept.push(card);
+      }
+    }
+
+    this._cards = kept;
+
+    for (const card of removed) {
+      this._releaseCard(card);
+    }
+
+    return removed;
+  }
+
+  /**
+   * Removes cards from the collection and clears their ownership.
+   *
+   * @param cards Card instance or list of card instances.
+   * @returns The discarded cards in the provided order.
+   */
+  public discard(cards: readonly TCard[] | TCard): TCard[] {
+    const list = this._normalizeCardList(cards);
+
+    this._assertListBelongsToCollection(list);
+
+    for (const card of list) {
+      const cardIndex = this._cards.indexOf(card);
+
+      if (cardIndex !== -1) {
+        this._cards.splice(cardIndex, 1);
+      }
+
+      detachCardFromCollection(card);
+      card.clearOwner();
+    }
+
+    return list;
+  }
+
+  /**
+   * Removes all cards and releases their ownership.
+   *
+   * @returns This collection for chaining.
+   */
+  public clear(): this {
+    for (const card of this._cards) {
+      this._releaseCard(card);
+    }
+
+    this._cards = [];
+
+    return this;
+  }
+
+  /**
+   * Assigns an owner to the collection and claims every card in it.
+   *
+   * @param owner New owner.
+   * @returns This collection for chaining.
+   */
+  public assignOwner(owner: TOwner): this {
+    if (owner === undefined) {
+      throw new TypeError(
+        'cards-utils: owner must be defined; use clearOwner() to remove ownership',
+      );
+    }
+
+    this._owner = owner;
+
+    for (const card of this._cards) {
+      this._claimCard(card);
+    }
+
+    return this;
+  }
+
+  /**
+   * Clears the collection owner and releases cards previously claimed by it.
+   *
+   * @returns This collection for chaining.
+   */
+  public clearOwner(): this {
+    const previousOwner = this._owner;
+
+    this._owner = undefined;
+
+    if (previousOwner !== undefined) {
+      for (const card of this._cards) {
+        if (card.owner === previousOwner) {
+          card.clearOwner();
+        }
+      }
+    }
+
+    return this;
+  }
+
+  /**
+   * Shuffles cards in place using Fisher-Yates and the configured random
+   * source.
+   *
+   * @returns This collection for chaining.
+   */
+  public shuffle(): this {
+    const length = this._cards.length;
+
+    if (length < 2) {
+      return this;
+    }
+
+    const randoms: number[] = [];
+
+    for (let index = 0; index < length - 1; index += 1) {
+      randoms.push(this._nextRandom());
+    }
+
+    for (let index = length - 1; index > 0; index -= 1) {
+      const swapIndex = Math.floor(randoms[index - 1] * (index + 1));
+      const current = this._cards[index];
+
+      this._cards[index] = this._cards[swapIndex];
+      this._cards[swapIndex] = current;
+    }
+
+    return this;
+  }
+
+  /**
+   * Sorts cards in place using a stable merge sort.
+   *
+   * @param comparator Comparator overriding the configured default.
+   * @returns This collection for chaining.
+   */
+  public sort(comparator?: CardComparator<TCard>): this {
+    if (comparator !== undefined) {
+      this._assertFunction(comparator, 'comparator');
+    }
+
+    const compare = comparator ?? this._comparator;
+
+    if (compare === undefined) {
+      throw new TypeError('cards-utils: a comparator function is required to sort cards');
+    }
+
+    this._cards = this._stableSort(this._cards.slice(), compare);
+
+    return this;
+  }
+
+  /**
+   * Reverses the current card order in place.
+   *
+   * @returns This collection for chaining.
+   */
+  public reverse(): this {
+    this._cards.reverse();
+
+    return this;
+  }
+
+  /**
+   * Cuts the collection by moving the first `position` cards to the end.
+   *
+   * @param position Number of cards to move, from `0` through the size.
+   * @returns This collection for chaining.
+   */
+  public cut(position: number): this {
+    if (!isInteger(position)) {
+      throw new RangeError('cards-utils: cut position must be an integer');
+    }
+
+    if (position < 0 || position > this._cards.length) {
+      throw new RangeError('cards-utils: cut position is out of range');
+    }
+
+    if (position === 0 || position === this._cards.length) {
+      return this;
+    }
+
+    this._cards = this._cards.slice(position).concat(this._cards.slice(0, position));
+
+    return this;
+  }
+
+  /**
+   * Groups cards by a custom key while preserving first-seen group order and
+   * card order within each group.
+   *
+   * @param keySelector Function extracting a group key from each card.
+   * @returns Groups with their keys.
+   */
+  public groupBy<TKey>(
+    keySelector: (card: TCard, index: number) => TKey,
+  ): Array<CardGroup<TKey, TCard>> {
+    this._assertFunction(keySelector, 'keySelector');
+
+    const groups: Array<CardGroup<TKey, TCard>> = [];
+
+    for (let index = 0; index < this._cards.length; index += 1) {
+      const card = this._cards[index];
+      const key = keySelector(card, index);
+      let group: CardGroup<TKey, TCard> | undefined;
+
+      for (const candidate of groups) {
+        if (sameValueZero(candidate.key, key)) {
+          group = candidate;
+          break;
+        }
+      }
+
+      if (group === undefined) {
+        group = { key, cards: [] };
+        groups.push(group);
+      }
+
+      group.cards.push(card);
+    }
+
+    return groups;
+  }
+
+  /**
+   * Groups cards by their symbol.
+   *
+   * @returns Groups keyed by symbol.
+   */
+  public groupBySymbol(): Array<CardGroup<TCard['symbol'], TCard>> {
+    return this.groupBy((card) => card.symbol as TCard['symbol']);
+  }
+
+  /**
+   * Groups cards by their value.
+   *
+   * @returns Groups keyed by value.
+   */
+  public groupByValue(): Array<CardGroup<TCard['value'], TCard>> {
+    return this.groupBy((card) => card.value as TCard['value']);
+  }
+
+  /**
+   * Groups cards by their category.
+   *
+   * @returns Groups keyed by category.
+   */
+  public groupByCategory(): Array<CardGroup<TCard['category'], TCard>> {
+    return this.groupBy((card) => card.category as TCard['category']);
+  }
+
+  /**
+   * Moves cards atomically to another collection, preserving their order in the
+   * target and updating ownership.
+   *
+   * @param target Destination collection.
+   * @param cards Card instance or list of instances present in this collection.
+   * @returns The moved cards in the provided order.
+   */
+  public transferTo(target: CardReceiver<TCard>, cards: readonly TCard[] | TCard): TCard[] {
+    const receiver = target as unknown as {
+      addMany?: unknown;
+      canAddMany?: unknown;
+    };
+
+    if (
+      (Object(target) as unknown) !== target
+      || typeof receiver.canAddMany !== 'function'
+      || typeof receiver.addMany !== 'function'
+    ) {
+      throw new TypeError('cards-utils: transfer target must be a card receiver');
+    }
+
+    if ((target as unknown) === this) {
+      throw new Error('cards-utils: cannot transfer cards to the same collection');
+    }
+
+    const list = this._normalizeCardList(cards);
+
+    this._assertListBelongsToCollection(list);
+
+    if (!target.canAddMany(list)) {
+      throw new Error('cards-utils: target collection cannot accept the transferred cards');
+    }
+
+    for (const card of list) {
+      this.remove(card);
+    }
+
+    target.addMany(list);
+
+    return list.slice();
+  }
+
+  /**
+   * Creates an independent copy of this collection with cloned cards and the
+   * same configuration.
+   *
+   * @param options Clone options.
+   * @returns A new collection.
+   */
+  public clone(options: CollectionCloneOptions = {}): CardCollection<TCard, TOwner> {
+    if (!isObject(options)) {
+      throw new TypeError('cards-utils: clone options must be an object');
+    }
+
+    const preserveId = options.preserveId === true;
+    const preserveOwner = options.preserveOwner === true;
+    const clonedCards: TCard[] = [];
+    const cardCloneOptions: CardCloneOptions = {
+      preserveId,
+      preserveOwner: false,
+    };
+
+    for (const card of this._cards) {
+      clonedCards.push(card.clone(cardCloneOptions) as unknown as TCard);
+    }
+
+    const collectionOptions: CardCollectionOptions<TCard, TOwner> = {
+      cards: clonedCards,
+      duplicatePolicy: this._duplicatePolicy,
+      areEquivalent: this._areEquivalent,
+      comparator: this._comparator,
+      random: this._random,
+      validator: this._validator,
+    };
+
+    if (preserveOwner && this._owner !== undefined) {
+      collectionOptions.owner = this._owner;
+    }
+
+    return new CardCollection<TCard, TOwner>(collectionOptions);
+  }
+
+  /**
+   * Serializes all cards as plain definitions.
+   *
+   * @returns Array of serializable card snapshots.
+   */
+  public toJSON(): Array<CardData<unknown, unknown, Record<string, unknown>>> {
+    const snapshots: Array<CardData<unknown, unknown, Record<string, unknown>>> = [];
+
+    for (const card of this._cards) {
+      snapshots.push(card.toJSON() as CardData<unknown, unknown, Record<string, unknown>>);
+    }
+
+    return snapshots;
+  }
+
+  /**
+   * Validates an index against the current cards.
+   *
+   * @param index Index to validate.
+   * @param allowEnd Whether `size` is a valid insertion index.
+   */
+  protected _assertIndex(index: number, allowEnd: boolean): void {
+    if (!isInteger(index)) {
+      throw new RangeError('cards-utils: index must be an integer');
+    }
+
+    const maximum = allowEnd ? this._cards.length : this._cards.length - 1;
+
+    if (index < 0 || index > maximum) {
+      throw new RangeError('cards-utils: index is out of range');
+    }
+  }
+
+  /**
+   * Claims a card for this collection's owner, if the collection is owned.
+   *
+   * @param card Card to claim.
+   */
+  protected _claimCard(card: TCard): void {
+    if (this._owner === undefined) {
+      return;
+    }
+
+    const ownedCard = card as unknown as Card<unknown, unknown, object, TOwner>;
+
+    ownedCard.assignOwner(this._owner);
+  }
+
+  /**
+   * Releases a card when it is removed from this collection.
+   *
+   * @param card Card to release.
+   */
+  protected _releaseCard(card: TCard): void {
+    if (this._owner !== undefined && card.owner === this._owner) {
+      card.clearOwner();
+    }
+
+    detachCardFromCollection(card);
+  }
+
+  /**
+   * Commits a validated card addition.
+   *
+   * @param card Card to add.
+   */
+  protected _commitAdd(card: TCard): void {
+    this._claimCard(card);
+    attachCardToCollection(card, this);
+    this._cards.push(card);
+  }
+
+  /**
+   * Finds an existing card conflicting with an incoming card under the active
+   * duplicate policy.
+   *
+   * @param card Incoming card.
+   * @param against Cards to compare against.
+   * @returns Conflicting card, or `undefined`.
+   */
+  protected _findDuplicate(card: TCard, against: readonly TCard[]): TCard | undefined {
+    if (this._duplicatePolicy === 'allow') {
+      return undefined;
+    }
+
+    if (typeof this._duplicatePolicy === 'function') {
+      const isDuplicate = this._duplicatePolicy;
+
+      for (const existing of against) {
+        if (isDuplicate(existing, card)) {
+          return existing;
+        }
+      }
+
+      return undefined;
+    }
+
+    if (this._duplicatePolicy === 'reject-id') {
+      if (card.id === undefined) {
+        return undefined;
+      }
+
+      for (const existing of against) {
+        if (existing.id === card.id) {
+          return existing;
+        }
+      }
+
+      return undefined;
+    }
+
+    for (const existing of against) {
+      if (this._areEquivalent(existing, card)) {
+        return existing;
+      }
+    }
+
+    return undefined;
+  }
+
+  /**
+   * Validates that a card can join a prospective card list.
+   *
+   * @param card Card to validate.
+   * @param against Prospective cards.
+   */
+  private _assertCardCanJoin(card: TCard, against: TCard[]): void {
+    if (!(card instanceof Card)) {
+      throw new TypeError('cards-utils: cards must be Card instances');
+    }
+
+    if (against.indexOf(card) !== -1) {
+      throw new Error('cards-utils: the same card instance cannot be added twice to a collection');
+    }
+
+    const currentCollection = getCardCollection(card);
+
+    if (currentCollection !== undefined && currentCollection !== (this as unknown as object)) {
+      throw new Error('cards-utils: card already belongs to another collection');
+    }
+
+    if (this._validator !== undefined && !this._validator(card)) {
+      throw new Error('cards-utils: card was rejected by the collection validator');
+    }
+
+    if (this._findDuplicate(card, against) !== undefined) {
+      throw new Error('cards-utils: card violates the collection duplicate policy');
+    }
+  }
+
+  /**
+   * Normalizes a single card or card list into a fresh array.
+   *
+   * @param cards Card or card list.
+   * @returns New array of cards.
+   */
+  private _normalizeCardList(cards: readonly TCard[] | TCard): TCard[] {
+    if (Array.isArray(cards)) {
+      return (cards as readonly TCard[]).slice();
+    }
+
+    if (!(cards instanceof Card)) {
+      throw new TypeError('cards-utils: cards must be Card instances');
+    }
+
+    return [cards as TCard];
+  }
+
+  /**
+   * Ensures every card in a list belongs to this collection and is not listed
+   * more than once.
+   *
+   * @param cards Card list to validate.
+   */
+  private _assertListBelongsToCollection(cards: readonly TCard[]): void {
+    for (let index = 0; index < cards.length; index += 1) {
+      const card = cards[index];
+
+      if (!(card instanceof Card)) {
+        throw new TypeError('cards-utils: cards must be Card instances');
+      }
+
+      if (!this.has(card)) {
+        throw new Error('cards-utils: card does not belong to this collection');
+      }
+
+      if (cards.indexOf(card) !== index) {
+        throw new Error('cards-utils: a card cannot be listed more than once');
+      }
+    }
+  }
+
+  /**
+   * Performs a stable merge sort on a copied array.
+   *
+   * @param cards Cards to sort.
+   * @param compare Comparator.
+   * @returns Sorted array.
+   */
+  private _stableSort(cards: TCard[], compare: CardComparator<TCard>): TCard[] {
+    if (cards.length <= 1) {
+      return cards;
+    }
+
+    const middle = Math.floor(cards.length / 2);
+    const left = this._stableSort(cards.slice(0, middle), compare);
+    const right = this._stableSort(cards.slice(middle), compare);
+    const merged: TCard[] = [];
+    let leftIndex = 0;
+    let rightIndex = 0;
+
+    while (leftIndex < left.length && rightIndex < right.length) {
+      const result = compare(left[leftIndex], right[rightIndex]);
+
+      if (!isFiniteNumber(result)) {
+        throw new TypeError('cards-utils: comparator must return a finite number');
+      }
+
+      if (result <= 0) {
+        merged.push(left[leftIndex]);
+        leftIndex += 1;
+      } else {
+        merged.push(right[rightIndex]);
+        rightIndex += 1;
+      }
+    }
+
+    while (leftIndex < left.length) {
+      merged.push(left[leftIndex]);
+      leftIndex += 1;
+    }
+
+    while (rightIndex < right.length) {
+      merged.push(right[rightIndex]);
+      rightIndex += 1;
+    }
+
+    return merged;
+  }
+
+  /**
+   * Reads the next random value and validates its range.
+   *
+   * @returns Random number in `[0, 1)`.
+   */
+  private _nextRandom(): number {
+    const value = this._random();
+
+    if (!isFiniteNumber(value) || value < 0 || value >= 1) {
+      throw new RangeError('cards-utils: random source must return a number in [0, 1)');
+    }
+
+    return value;
+  }
+
+  /**
+   * Validates and normalizes the duplicate policy option.
+   *
+   * @param policy Policy option.
+   * @returns Valid policy.
+   */
+  private _resolveDuplicatePolicy(
+    policy: DuplicatePolicy<TCard> | undefined,
+  ): DuplicatePolicy<TCard> {
+    if (policy === undefined) {
+      return DEFAULT_DUPLICATE_POLICY;
+    }
+
+    if (typeof policy === 'function') {
+      return policy;
+    }
+
+    if (policy === 'allow' || policy === 'reject-id' || policy === 'reject-equivalent') {
+      return policy;
+    }
+
+    throw new TypeError('cards-utils: invalid duplicate policy');
+  }
+
+  /**
+   * Validates and normalizes the equivalence option.
+   *
+   * @param areEquivalent Equivalence option.
+   * @returns Equivalence predicate.
+   */
+  private _resolveEquivalence(
+    areEquivalent: CardEquivalence<TCard> | undefined,
+  ): CardEquivalence<TCard> {
+    if (areEquivalent === undefined) {
+      return (left, right) => left.isEquivalentTo(right);
+    }
+
+    this._assertFunction(areEquivalent, 'areEquivalent');
+
+    return areEquivalent;
+  }
+
+  /**
+   * Validates an optional function option.
+   *
+   * @param value Option value.
+   * @param name Option name for error messages.
+   * @returns The function or `undefined`.
+   */
+  private _resolveOptionalFunction<TFunction extends (...args: never[]) => unknown>(
+    value: TFunction | undefined,
+    name: string,
+  ): TFunction | undefined {
+    if (value === undefined) {
+      return undefined;
+    }
+
+    this._assertFunction(value, name);
+
+    return value;
+  }
+
+  /**
+   * Asserts that a runtime value is a function.
+   *
+   * @param value Value to check.
+   * @param name Name for error messages.
+   */
+  private _assertFunction(value: unknown, name: string): void {
+    if (typeof value !== 'function') {
+      throw new TypeError(`cards-utils: ${name} must be a function`);
+    }
+  }
+}
