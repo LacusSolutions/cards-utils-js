@@ -66,7 +66,7 @@ describe('Card', () => {
       const returnedValue = card.value as RpgValue;
       returnedValue.attack = 50;
       const returnedAttributes = card.attributes as Record<string, unknown>;
-      (returnedAttributes.nested as { active: boolean }).active = true;
+      (returnedAttributes.nested as { active: boolean }).active = false;
 
       expect(card.value).toEqual({ attack: 1, defense: 2, health: 3 });
       expect(card.attributes).toEqual({
@@ -218,6 +218,7 @@ describe('Card', () => {
         left.isEquivalentTo(new Card({ symbol: 'event', value: [1], attributes: { date } })),
       ).toBe(false);
       expect(left.isEquivalentTo(new Card({ symbol: 'event', value: [1, 2] }))).toBe(false);
+      expect(left.isEquivalentTo(new Card({ symbol: 'event', value: [1, 3] }))).toBe(false);
       expect(left.isEquivalentTo(new Card({ symbol: 'event', value: 'not-array' }))).toBe(false);
     });
 
@@ -228,6 +229,81 @@ describe('Card', () => {
 
       expect((copy.attributes.date as Date).getTime()).toBe(date.getTime());
       expect(copy.attributes.date).not.toBe(date);
+    });
+
+    it('treats invalid dates with NaN timestamps as equivalent', () => {
+      const left = new Card({ symbol: 'event', value: new Date(Number.NaN) });
+      const right = new Card({ symbol: 'event', value: new Date(Number.NaN) });
+
+      expect(left.isEquivalentTo(left)).toBe(true);
+      expect(left.isEquivalentTo(right)).toBe(true);
+      expect(left.isEquivalentTo(new Card({ symbol: 'event', value: new Date(0) }))).toBe(false);
+      expect(
+        new Card({ symbol: 'event', value: new Date(5) }).isEquivalentTo(
+          new Card({ symbol: 'event', value: new Date(5) }),
+        ),
+      ).toBe(true);
+    });
+
+    it('preserves enumerable symbol keys and __proto__ own properties in attributes', () => {
+      const symbolKey = Symbol('metadata');
+      const rawAttributes = JSON.parse('{"__proto__":{"rank":1}}') as Record<PropertyKey, unknown>;
+      rawAttributes[symbolKey] = 7;
+      const card = new Card<'card', number, Record<PropertyKey, unknown>>({
+        symbol: 'card',
+        value: 1,
+        attributes: rawAttributes,
+      });
+      const cardsAttributes = card.attributes as Record<PropertyKey, unknown>;
+
+      expect(card.getAttribute(symbolKey)).toBe(7);
+      expect(card.getAttribute('__proto__')).toEqual({ rank: 1 });
+      expect(card.hasAttribute(symbolKey)).toBe(true);
+      expect(card.hasAttribute('__proto__')).toBe(true);
+      expect(Object.getPrototypeOf(cardsAttributes)).toBe(Object.prototype);
+      expect(Object.prototype.hasOwnProperty.call(cardsAttributes, '__proto__')).toBe(true);
+
+      const clone = card.clone();
+      const cloneAttributes = clone.attributes as Record<PropertyKey, unknown>;
+
+      expect(clone.isEquivalentTo(card)).toBe(true);
+      expect(cloneAttributes[symbolKey]).toBe(7);
+      expect(cloneAttributes['__proto__']).toEqual({ rank: 1 });
+      expect(Object.prototype.hasOwnProperty.call(cloneAttributes, '__proto__')).toBe(true);
+
+      const snapshot = card.toJSON();
+      const snapshotAttributes = snapshot.attributes as Record<PropertyKey, unknown>;
+      const restored = Card.fromJSON(snapshot);
+
+      expect(snapshotAttributes[symbolKey]).toBe(7);
+      expect(Object.prototype.hasOwnProperty.call(snapshotAttributes, '__proto__')).toBe(true);
+      expect(restored.isEquivalentTo(card)).toBe(true);
+      expect(restored.hasAttribute('__proto__')).toBe(true);
+
+      const differentSymbolKey = Symbol('metadata');
+      const differentAttributes = JSON.parse('{"__proto__":{"rank":1}}') as Record<
+        PropertyKey,
+        unknown
+      >;
+
+      differentAttributes[differentSymbolKey] = 7;
+
+      const other = new Card<'card', number, Record<PropertyKey, unknown>>({
+        symbol: 'card',
+        value: 1,
+        attributes: differentAttributes,
+      });
+
+      expect(card.isEquivalentTo(other)).toBe(false);
+      expect(
+        card.isEquivalentTo(
+          new Card<'card', number, Record<PropertyKey, unknown>>({
+            symbol: 'card',
+            value: 1,
+            attributes: rawAttributes,
+          }),
+        ),
+      ).toBe(true);
     });
 
     it('recognizes the same physical instance', () => {

@@ -1,4 +1,12 @@
-import { cloneValue, deepEqual, hasOwn, isNonEmptyString, isObject, isPlainObject } from './utils';
+import {
+  cloneValue,
+  deepEqual,
+  getEnumerableOwnKeys,
+  hasOwn,
+  isNonEmptyString,
+  isObject,
+  isPlainObject,
+} from './utils';
 
 /**
  * Generic card input and serialization shape.
@@ -193,7 +201,7 @@ export class Card<
    * @param key Attribute key.
    * @returns Whether the attribute exists on the card.
    */
-  public hasAttribute(key: string): boolean {
+  public hasAttribute(key: PropertyKey): boolean {
     return hasOwn(this._attributes, key);
   }
 
@@ -338,7 +346,7 @@ export class Card<
       data.category = this._category;
     }
 
-    if (Object.keys(this._attributes).length > 0) {
+    if (getEnumerableOwnKeys(this._attributes).length > 0) {
       data.attributes = cloneValue(this._attributes);
     }
 
@@ -379,6 +387,38 @@ export function getCardCollection(card: CardLike): object | undefined {
 }
 
 /**
+ * Internal helper reporting whether membership can be recorded on a card.
+ *
+ * @param card Card instance.
+ * @returns Whether the internal membership slot can be written.
+ */
+export function canAttachCardToCollection(card: CardLike): boolean {
+  const descriptor = Object.getOwnPropertyDescriptor(card, COLLECTION_SLOT);
+
+  if (descriptor !== undefined) {
+    return descriptor.writable === true || descriptor.configurable === true;
+  }
+
+  return Object.isExtensible(card);
+}
+
+/**
+ * Internal helper reporting whether a card's owner property can be updated.
+ *
+ * @param card Card instance.
+ * @returns Whether ownership can be written.
+ */
+export function canAssignCardOwner(card: CardLike): boolean {
+  const descriptor = Object.getOwnPropertyDescriptor(card, '_owner');
+
+  if (descriptor !== undefined) {
+    return descriptor.writable === true || descriptor.configurable === true;
+  }
+
+  return Object.isExtensible(card);
+}
+
+/**
  * Internal helper recording which collection holds a card.
  *
  * @param card Card instance.
@@ -399,5 +439,26 @@ export function attachCardToCollection(card: CardLike, collection: object): void
  * @param card Card instance.
  */
 export function detachCardFromCollection(card: CardLike): void {
-  attachCardToCollection(card, undefined as unknown as object);
+  Object.defineProperty(card, COLLECTION_SLOT, {
+    configurable: true,
+    enumerable: false,
+    value: undefined,
+    writable: true,
+  });
+}
+
+/**
+ * Internal helper restoring a card's owner to an exact runtime value.
+ *
+ * @param card Card instance.
+ * @param owner Saved owner value, or `undefined` to clear ownership.
+ */
+export function setCardOwner(card: CardLike, owner: unknown): void {
+  const ownedCard = card as unknown as Card<unknown, unknown, object, unknown>;
+
+  if (owner === undefined) {
+    ownedCard.clearOwner();
+  } else {
+    ownedCard.assignOwner(owner);
+  }
 }

@@ -68,13 +68,72 @@ export function isNonEmptyString(value: unknown): value is string {
  * @param key Property key.
  * @returns Whether the object has the own property.
  */
-export function hasOwn(object: object, key: string): boolean {
+export function hasOwn(object: object, key: PropertyKey): boolean {
   return Object.prototype.hasOwnProperty.call(object, key);
 }
 
 /**
+ * Lists own enumerable property keys, including symbol keys when the runtime
+ * supports them.
+ *
+ * @param object Object to inspect.
+ * @returns Own enumerable keys in string-then-symbol order.
+ */
+export function getEnumerableOwnKeys(object: object): PropertyKey[] {
+  const keys: PropertyKey[] = Object.keys(object);
+  const getOwnPropertySymbols = (
+    Object as unknown as {
+      getOwnPropertySymbols?: (target: object) => PropertyKey[];
+    }
+  ).getOwnPropertySymbols;
+
+  if (typeof getOwnPropertySymbols === 'function') {
+    const symbols = getOwnPropertySymbols(object);
+
+    for (const symbol of symbols) {
+      const descriptor = Object.getOwnPropertyDescriptor(object, symbol);
+
+      if (descriptor !== undefined && descriptor.enumerable) {
+        keys.push(symbol);
+      }
+    }
+  }
+
+  return keys;
+}
+
+/**
+ * Defines an own enumerable data property without invoking inherited setters
+ * such as `Object.prototype.__proto__`.
+ *
+ * @param object Target object.
+ * @param key Property key.
+ * @param value Property value.
+ */
+export function defineOwnDataProperty(object: object, key: PropertyKey, value: unknown): void {
+  Object.defineProperty(object, key, {
+    configurable: true,
+    enumerable: true,
+    value,
+    writable: true,
+  });
+}
+
+/**
+ * Reads an own or inherited property using runtime property-key semantics.
+ *
+ * @param object Object to read from.
+ * @param key Property key.
+ * @returns The property value.
+ */
+function readProperty(object: object, key: PropertyKey): unknown {
+  return (object as unknown as Record<string, unknown>)[key as string];
+}
+
+/**
  * Clones plain data recursively. Arrays, plain objects and dates are copied;
- * other values are kept by reference because they cannot be safely cloned.
+ * other values (such as `Map`, `Set`, class instances, functions, and symbols
+ * themselves) are kept by reference because they cannot be safely cloned.
  *
  * @param value Value to clone.
  * @returns An independent copy of the value.
@@ -97,11 +156,11 @@ export function cloneValue<T>(value: T): T {
   }
 
   if (isPlainObject(value)) {
-    const copy: PlainObject = {};
-    const keys = Object.keys(value);
+    const copy: PlainObject = Object.getPrototypeOf(value) === null ? Object.create(null) : {};
+    const keys = getEnumerableOwnKeys(value);
 
     for (const key of keys) {
-      copy[key] = cloneValue(value[key]);
+      defineOwnDataProperty(copy, key, cloneValue(readProperty(value, key)));
     }
 
     return copy as unknown as T;
@@ -112,7 +171,8 @@ export function cloneValue<T>(value: T): T {
 
 /**
  * Compares two values structurally, handling primitives, arrays, dates and
- * plain objects. Object key order is ignored.
+ * plain objects. Object key order is ignored; enumerable symbol keys are
+ * compared as well.
  *
  * @param left First value.
  * @param right Second value.
@@ -128,7 +188,11 @@ export function deepEqual(left: unknown, right: unknown): boolean {
   }
 
   if (left instanceof Date || right instanceof Date) {
-    return left instanceof Date && right instanceof Date && left.getTime() === right.getTime();
+    return (
+      left instanceof Date
+      && right instanceof Date
+      && sameValueZero(left.getTime(), right.getTime())
+    );
   }
 
   if (Array.isArray(left) || Array.isArray(right)) {
@@ -146,15 +210,15 @@ export function deepEqual(left: unknown, right: unknown): boolean {
   }
 
   if (isPlainObject(left) && isPlainObject(right)) {
-    const leftKeys = Object.keys(left);
-    const rightKeys = Object.keys(right);
+    const leftKeys = getEnumerableOwnKeys(left);
+    const rightKeys = getEnumerableOwnKeys(right);
 
     if (leftKeys.length !== rightKeys.length) {
       return false;
     }
 
     for (const key of leftKeys) {
-      if (!hasOwn(right, key) || !deepEqual(left[key], right[key])) {
+      if (!hasOwn(right, key) || !deepEqual(readProperty(left, key), readProperty(right, key))) {
         return false;
       }
     }
