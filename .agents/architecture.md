@@ -38,6 +38,6 @@ src/index.ts         public barrel only
 
 - Game-specific composition belongs only in `src/presets.ts`; it must use the generic `Card`/`Deck` APIs.
 - Ownership is generic (`TOwner`) and never couples to an application player class. Applications can pass arbitrary owner objects.
-- `CardReceiver` is a minimal structural contract (`canAddMany`, `addMany`) so decks can deal to and transfer into collections without requiring a concrete inheritance hierarchy.
+- `CardReceiver` is a reversible structural contract (`canAddMany`, `addMany`, `remove`) so decks can deal to and transfer into collections without requiring a concrete inheritance hierarchy, while enabling rollback of failed multi-recipient commits.
 - Internal membership tracking is stored as a non-enumerable property through internal helpers in `card.ts` and is not exported from `src/index.ts`.
 - Public consumers only import from `src/index.ts`; built artifacts are produced by the existing Rollup configuration.
