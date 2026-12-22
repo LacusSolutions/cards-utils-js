@@ -239,3 +239,19 @@ export function deepEqual(left: unknown, right: unknown): boolean {
 export function sameValueZero(left: unknown, right: unknown): boolean {
   return left === right || (left !== left && right !== right);
 }
+
+/**
+ * Compares two values using SameValue semantics (`NaN` equals `NaN`, `+0`
+ * differs from `-0`), equivalent to `Object.is`.
+ *
+ * @param left First value.
+ * @param right Second value.
+ * @returns Whether the values are the same value.
+ */
+export function sameValue(left: unknown, right: unknown): boolean {
+  if (left === right) {
+    return left !== 0 || 1 / (left as number) === 1 / (right as number);
+  }
+
+  return left !== left && right !== right;
+}

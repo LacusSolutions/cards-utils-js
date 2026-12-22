@@ -864,6 +864,96 @@ describe('CardCollection', () => {
       expect(() => source.transferTo(target, item)).toThrow('rejected');
       expect(removed).toEqual([item]);
       expect(source.toArray()).toEqual([item]);
+      expect(() => new CardCollection().add(item)).toThrow('already belongs to another collection');
+    });
+
+    it('keeps the source locked during rollback callbacks and restores all cards', () => {
+      const source = new CardCollection();
+      const other = new CardCollection();
+      const item = card('hearts', 'A');
+      const bystander = card('spades', 'K');
+      let callbackError: unknown;
+
+      source.addMany([item, bystander]);
+
+      const target: CardReceiver<Card<string, string>> = {
+        addMany: (): void => {
+          throw new Error('rejected');
+        },
+        canAddMany: (): boolean => true,
+        has: (): boolean => {
+          try {
+            source.transferTo(other, bystander);
+          } catch (error) {
+            callbackError = error;
+          }
+
+          return true;
+        },
+        remove: (card): Card<string, string> => card,
+      };
+
+      expect(() => source.transferTo(target, item)).toThrow('rejected');
+      expect(callbackError).toBeInstanceOf(Error);
+      expect(source.toArray()).toEqual([item, bystander]);
+      expect(other.size).toBe(0);
+      expect(() => new CardCollection().add(bystander)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
+    it('restores remaining cards when a frozen transferred card cannot be reclaimed', () => {
+      const source = new CardCollection();
+      const third = new CardCollection();
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+      let phase = 0;
+
+      source.addMany([first, second]);
+
+      const target = new CardCollection({
+        validator: (candidate): boolean => {
+          phase += 1;
+
+          if (phase === 1) {
+            return true;
+          }
+
+          third.add(candidate);
+          Object.freeze(candidate);
+
+          return false;
+        },
+      });
+
+      expect(() => source.transferTo(target, first)).toThrow(
+        'rejected by the collection validator',
+      );
+      expect(source.toArray()).toEqual([second]);
+      expect(source.has(second)).toBe(true);
+      expect(() => new CardCollection().add(second)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
+    it('restores +0 owners with exact signed-zero semantics', () => {
+      const source = new CardCollection();
+      const item = card('hearts', 'A');
+
+      item.assignOwner(0);
+      source.add(item);
+
+      const target: CardReceiver<Card<string, string>> = {
+        addMany: (cards): void => {
+          cards[0].assignOwner(-0);
+          throw new Error('rejected');
+        },
+        canAddMany: (): boolean => true,
+        remove: (): void => {},
+      };
+
+      expect(() => source.transferTo(target, item)).toThrow('rejected');
+      expect(1 / (item.owner as unknown as number)).toBe(Infinity);
     });
 
     it('reclaims a transferred card moved into a third collection before rejecting', () => {

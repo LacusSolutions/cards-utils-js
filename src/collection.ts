@@ -10,7 +10,14 @@ import {
   getCardCollection,
   setCardOwner,
 } from './card';
-import { isFiniteNumber, isInteger, isNonEmptyString, isObject, sameValueZero } from './utils';
+import {
+  isFiniteNumber,
+  isInteger,
+  isNonEmptyString,
+  isObject,
+  sameValue,
+  sameValueZero,
+} from './utils';
 
 /**
  * Policy controlling which duplicate cards a collection accepts.
@@ -1070,15 +1077,16 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     this._locked = true;
 
     try {
-      target.addMany(list);
-    } catch (error) {
+      try {
+        target.addMany(list);
+      } catch (error) {
+        this._rollbackReceiver(target, list);
+        this._restoreSnapshot(previousCards, owners);
+        throw error;
+      }
+    } finally {
       this._locked = false;
-      this._rollbackReceiver(target, list);
-      this._restoreSnapshot(previousCards, owners);
-      throw error;
     }
-
-    this._locked = false;
 
     return list.slice();
   }
@@ -1392,8 +1400,12 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         if (currentCollection instanceof CardCollection) {
           const holder = currentCollection as CardCollection<TCard, unknown>;
 
-          if (holder.has(entry.card)) {
-            holder.remove(entry.card);
+          try {
+            if (holder.has(entry.card)) {
+              holder.remove(entry.card);
+            }
+          } catch {
+            // Membership remains with the holder; the card is excluded below.
           }
         }
 
@@ -1410,7 +1422,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         continue;
       }
 
-      if (!sameValueZero(entry.card.owner, entry.owner)) {
+      if (!sameValue(entry.card.owner, entry.owner)) {
         setCardOwner(entry.card, entry.owner);
       }
 
