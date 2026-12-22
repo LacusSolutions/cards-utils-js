@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 
 import { Card } from '../src/card';
-import { CardCollection } from '../src/collection';
+import { CardCollection, type CardReceiver } from '../src/collection';
 import { type DealStrategy, Deck, type DeckOptions } from '../src/deck';
 
 function card(symbol: string, value: string, id?: string): Card<string, string> {
@@ -209,6 +209,50 @@ describe('Deck', () => {
       expect(deck.size).toBe(3);
       expect(other.size).toBe(0);
       expect(rejecting.size).toBe(0);
+    });
+
+    it('rejects recipients without rollback support before removing deck cards', () => {
+      const deck = new Deck({ cards: makeThree() });
+      const recipient = {
+        addMany: (): void => {},
+        canAddMany: (): boolean => true,
+      } as unknown as CardReceiver;
+
+      expect(() => deck.deal(1, [recipient])).toThrow(TypeError);
+      expect(deck.size).toBe(3);
+    });
+
+    it('rolls back earlier custom receivers that expose remove when a later recipient fails', () => {
+      const received: Array<Card<string, string>> = [];
+      const owner = { name: 'table' };
+      const custom: CardReceiver<Card<string, string>> = {
+        addMany: (cards): void => {
+          for (const item of cards) {
+            received.push(item);
+          }
+        },
+        canAddMany: (cards): boolean =>
+          cards.every((item): boolean => received.indexOf(item) === -1),
+        remove: (item): Card<string, string> | undefined => {
+          const index = received.indexOf(item);
+
+          if (index === -1) {
+            return undefined;
+          }
+
+          return received.splice(index, 1)[0];
+        },
+      };
+      const cards = makeThree();
+      const deck = new Deck({ cards, owner });
+      const failing = new CardCollection({
+        validator: (item): boolean => item.owner === owner,
+      });
+
+      expect(() => deck.deal(1, [custom, failing], { strategy: 'block' })).toThrow(Error);
+      expect(received).toEqual([]);
+      expect(deck.toArray()).toEqual(cards);
+      expect(cards.every((item): boolean => item.owner === owner)).toBe(true);
     });
 
     it('restores the deck and recipients when a recipient fails after ownership release', () => {

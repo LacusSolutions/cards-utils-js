@@ -4,6 +4,7 @@ import { Card } from '../src/card';
 import {
   CardCollection,
   type CardCollectionOptions,
+  type CardReceiver,
   DEFAULT_DUPLICATE_POLICY,
 } from '../src/collection';
 
@@ -741,6 +742,83 @@ describe('CardCollection', () => {
       expect(cards[1].owner).toBe(owner);
       expect(cards[2].owner).toBe(owner);
       expect(target.size).toBe(0);
+    });
+
+    it('rejects a transfer target that does not support rollback before mutating', () => {
+      const source = new CardCollection();
+      const item = card('hearts', 'A');
+
+      source.add(item);
+
+      const receiver = {
+        addMany: (): void => {},
+        canAddMany: (): boolean => true,
+      } as unknown as CardReceiver;
+
+      expect(() => source.transferTo(receiver, item)).toThrow(TypeError);
+      expect(source.toArray()).toEqual([item]);
+    });
+
+    it('prevents source mutations during a failed transfer commit', () => {
+      const source = new CardCollection();
+      const target = new CardCollection();
+      const item = card('hearts', 'A');
+      const extra = card('clubs', '2');
+      let lockError: unknown;
+      let phase = 0;
+
+      source.add(item);
+
+      const guarded = new CardCollection({
+        validator: (): boolean => {
+          phase += 1;
+
+          if (phase === 1) {
+            return true;
+          }
+
+          try {
+            source.add(extra);
+          } catch (error) {
+            lockError = error;
+          }
+
+          return false;
+        },
+      });
+
+      expect(() => source.transferTo(guarded, item)).toThrow(Error);
+      expect(lockError).toBeInstanceOf(Error);
+      expect(source.toArray()).toEqual([item]);
+      expect(source.has(extra)).toBe(false);
+      target.add(extra);
+      expect(target.has(extra)).toBe(true);
+    });
+
+    it('reclaims a transferred card moved into a third collection before rejecting', () => {
+      const source = new CardCollection();
+      const third = new CardCollection();
+      const item = card('hearts', 'A');
+      let phase = 0;
+      const target = new CardCollection({
+        validator: (candidate): boolean => {
+          phase += 1;
+
+          if (phase === 1) {
+            return true;
+          }
+
+          third.add(candidate);
+
+          return false;
+        },
+      });
+
+      source.add(item);
+
+      expect(() => source.transferTo(target, item)).toThrow(Error);
+      expect(source.toArray()).toEqual([item]);
+      expect(third.size).toBe(0);
     });
 
     it('does not mutate source when the target rejects cards', () => {

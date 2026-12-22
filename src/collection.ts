@@ -135,6 +135,13 @@ export interface CardReceiver<TCard extends AnyCard = AnyCard> {
    * @returns Whether all cards would be accepted.
    */
   canAddMany(cards: readonly TCard[]): boolean;
+  /**
+   * Removes a card during rollback of a failed operation.
+   *
+   * @param card Card to remove.
+   * @returns Any value.
+   */
+  remove(card: TCard): unknown;
 }
 
 /**
@@ -163,6 +170,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
   private _version: number;
 
+  private _locked: boolean;
+
   /**
    * Creates a collection.
    *
@@ -175,6 +184,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
     this._cards = [];
     this._version = 0;
+    this._locked = false;
     this._owner = options.owner;
     this._duplicatePolicy = this._resolveDuplicatePolicy(options.duplicatePolicy);
     this._areEquivalent = this._resolveEquivalence(options.areEquivalent);
@@ -522,6 +532,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       throw new TypeError('cards-utils: cards must be an array');
     }
 
+    this._assertUnlocked('add');
+
     const version = this._version;
     const planned = this._cards.slice();
 
@@ -569,6 +581,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       throw new TypeError('cards-utils: cards must be an array');
     }
 
+    this._assertUnlocked('insert');
     this._assertIndex(index, true);
 
     const version = this._version;
@@ -606,6 +619,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns The removed card or `undefined` when absent.
    */
   public remove(card: TCard): TCard | undefined {
+    this._assertUnlocked('remove');
+
     const index = this._cards.indexOf(card);
 
     if (index === -1) {
@@ -626,6 +641,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns The removed card or `undefined` when absent.
    */
   public removeById(id: string): TCard | undefined {
+    this._assertUnlocked('removeById');
+
     const card = this.findById(id);
 
     if (card === undefined) {
@@ -642,6 +659,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns The removed card.
    */
   public removeAt(index: number): TCard {
+    this._assertUnlocked('removeAt');
     this._assertIndex(index, false);
 
     const removed = this._cards.splice(index, 1)[0];
@@ -660,6 +678,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    */
   public removeWhere(predicate: CardPredicate<TCard>): TCard[] {
     this._assertFunction(predicate, 'predicate');
+    this._assertUnlocked('removeWhere');
 
     const version = this._version;
     const snapshot = this._cards.slice();
@@ -699,6 +718,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns The discarded cards in the provided order.
    */
   public discard(cards: readonly TCard[] | TCard): TCard[] {
+    this._assertUnlocked('discard');
+
     const list = this._normalizeCardList(cards);
 
     this._assertListBelongsToCollection(list);
@@ -727,6 +748,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This collection for chaining.
    */
   public clear(): this {
+    this._assertUnlocked('clear');
+
     for (const card of this._cards) {
       this._releaseCard(card);
     }
@@ -744,6 +767,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This collection for chaining.
    */
   public assignOwner(owner: TOwner): this {
+    this._assertUnlocked('assignOwner');
+
     if (owner === undefined) {
       throw new TypeError(
         'cards-utils: owner must be defined; use clearOwner() to remove ownership',
@@ -767,6 +792,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This collection for chaining.
    */
   public clearOwner(): this {
+    this._assertUnlocked('clearOwner');
+
     const previousOwner = this._owner;
 
     this._owner = undefined;
@@ -791,6 +818,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This collection for chaining.
    */
   public shuffle(): this {
+    this._assertUnlocked('shuffle');
+
     const length = this._cards.length;
 
     if (length < 2) {
@@ -825,6 +854,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This collection for chaining.
    */
   public sort(comparator?: CardComparator<TCard>): this {
+    this._assertUnlocked('sort');
+
     if (comparator !== undefined) {
       this._assertFunction(comparator, 'comparator');
     }
@@ -851,6 +882,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This collection for chaining.
    */
   public reverse(): this {
+    this._assertUnlocked('reverse');
     this._cards.reverse();
     this._touch();
 
@@ -864,6 +896,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns This collection for chaining.
    */
   public cut(position: number): this {
+    this._assertUnlocked('cut');
+
     if (!isInteger(position)) {
       throw new RangeError('cards-utils: cut position must be an integer');
     }
@@ -955,15 +989,19 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @returns The moved cards in the provided order.
    */
   public transferTo(target: CardReceiver<TCard>, cards: readonly TCard[] | TCard): TCard[] {
+    this._assertUnlocked('transfer');
+
     const receiver = target as unknown as {
       addMany?: unknown;
       canAddMany?: unknown;
+      remove?: unknown;
     };
 
     if (
       (Object(target) as unknown) !== target
       || typeof receiver.canAddMany !== 'function'
       || typeof receiver.addMany !== 'function'
+      || typeof receiver.remove !== 'function'
     ) {
       throw new TypeError('cards-utils: transfer target must be a card receiver');
     }
@@ -978,11 +1016,17 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
     const version = this._version;
 
-    if (!target.canAddMany(list)) {
-      throw new Error('cards-utils: target collection cannot accept the transferred cards');
-    }
+    this._locked = true;
 
-    this._assertUnmodified(version, 'transfer preflight');
+    try {
+      if (!target.canAddMany(list)) {
+        throw new Error('cards-utils: target collection cannot accept the transferred cards');
+      }
+
+      this._assertUnmodified(version, 'transfer preflight');
+    } finally {
+      this._locked = false;
+    }
 
     const owners: Array<{ card: TCard; owner: unknown }> = [];
     const previousCards = this._cards.slice();
@@ -995,13 +1039,18 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       this.remove(card);
     }
 
+    this._locked = true;
+
     try {
       target.addMany(list);
     } catch (error) {
+      this._locked = false;
       this._rollbackReceiver(target, list);
       this._restoreSource(previousCards, owners);
       throw error;
     }
+
+    this._locked = false;
 
     return list.slice();
   }
@@ -1269,31 +1318,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @param cards Cards to roll back.
    */
   private _rollbackReceiver(receiver: CardReceiver<TCard>, cards: readonly TCard[]): void {
-    if (receiver instanceof CardCollection) {
-      const collection = receiver as CardCollection<TCard, unknown>;
-
-      for (let index = cards.length - 1; index >= 0; index -= 1) {
-        if (collection.has(cards[index])) {
-          collection.remove(cards[index]);
-        }
-      }
-
-      return;
-    }
-
-    const removable = receiver as unknown as {
-      has?: (card: TCard) => boolean;
-      remove?: (card: TCard) => unknown;
-    };
-
-    if (typeof removable.remove === 'function') {
-      for (let index = cards.length - 1; index >= 0; index -= 1) {
-        const card = cards[index];
-
-        if (typeof removable.has !== 'function' || removable.has(card)) {
-          removable.remove(card);
-        }
-      }
+    for (let index = cards.length - 1; index >= 0; index -= 1) {
+      receiver.remove(cards[index]);
     }
   }
 
@@ -1307,14 +1333,59 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     snapshot: readonly TCard[],
     owners: ReadonlyArray<{ card: TCard; owner: unknown }>,
   ): void {
-    this._cards = snapshot.slice();
+    const restoredCards = snapshot.slice();
 
     for (const entry of owners) {
+      let currentCollection = getCardCollection(entry.card);
+
+      if (currentCollection !== undefined && currentCollection !== (this as unknown as object)) {
+        if (currentCollection instanceof CardCollection) {
+          const holder = currentCollection as CardCollection<TCard, unknown>;
+
+          if (holder.has(entry.card)) {
+            holder.remove(entry.card);
+          }
+        }
+
+        currentCollection = getCardCollection(entry.card);
+      }
+
+      if (currentCollection !== undefined && currentCollection !== (this as unknown as object)) {
+        const cardIndex = restoredCards.indexOf(entry.card);
+
+        if (cardIndex !== -1) {
+          restoredCards.splice(cardIndex, 1);
+        }
+
+        continue;
+      }
+
       setCardOwner(entry.card, entry.owner);
       attachCardToCollection(entry.card, this);
     }
 
+    for (const card of this._cards) {
+      if (
+        restoredCards.indexOf(card) === -1
+        && getCardCollection(card) === (this as unknown as object)
+      ) {
+        this._releaseCard(card);
+      }
+    }
+
+    this._cards = restoredCards;
     this._touch();
+  }
+
+  /**
+   * Rejects mutations while a transfer commit is in progress.
+   *
+   * @param operation Operation name for the error message.
+   */
+  private _assertUnlocked(operation: string): void {
+    if (this._locked) {
+      throw new Error(`cards-utils: collection is locked during transfer commit (${operation})`);
+    }
   }
 
   /**

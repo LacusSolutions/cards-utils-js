@@ -218,7 +218,9 @@ describe('Card', () => {
         left.isEquivalentTo(new Card({ symbol: 'event', value: [1], attributes: { date } })),
       ).toBe(false);
       expect(left.isEquivalentTo(new Card({ symbol: 'event', value: [1, 2] }))).toBe(false);
-      expect(left.isEquivalentTo(new Card({ symbol: 'event', value: [1, 3] }))).toBe(false);
+      expect(
+        left.isEquivalentTo(new Card({ symbol: 'event', value: [1, 3], attributes: { date } })),
+      ).toBe(false);
       expect(left.isEquivalentTo(new Card({ symbol: 'event', value: 'not-array' }))).toBe(false);
     });
 

@@ -697,12 +697,14 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       const receiver = recipient as unknown as {
         addMany?: unknown;
         canAddMany?: unknown;
+        remove?: unknown;
       };
 
       if (
         (Object(recipient) as unknown) !== recipient
         || typeof receiver.canAddMany !== 'function'
         || typeof receiver.addMany !== 'function'
+        || typeof receiver.remove !== 'function'
       ) {
         throw new TypeError('cards-utils: recipients must be card receivers');
       }
@@ -907,31 +909,8 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    * @param cards Cards to roll back.
    */
   private _rollbackRecipient(recipient: CardReceiver<TCard>, cards: readonly TCard[]): void {
-    if (recipient instanceof CardCollection) {
-      const collection = recipient as CardCollection<TCard, unknown>;
-
-      for (let index = cards.length - 1; index >= 0; index -= 1) {
-        if (collection.has(cards[index])) {
-          collection.remove(cards[index]);
-        }
-      }
-
-      return;
-    }
-
-    const removable = recipient as unknown as {
-      has?: (card: TCard) => boolean;
-      remove?: (card: TCard) => unknown;
-    };
-
-    if (typeof removable.remove === 'function') {
-      for (let index = cards.length - 1; index >= 0; index -= 1) {
-        const card = cards[index];
-
-        if (typeof removable.has !== 'function' || removable.has(card)) {
-          removable.remove(card);
-        }
-      }
+    for (let index = cards.length - 1; index >= 0; index -= 1) {
+      recipient.remove(cards[index]);
     }
   }
 
