@@ -332,6 +332,116 @@ describe('CardCollection', () => {
       expect(collection.toArray()).toEqual([existing]);
     });
 
+    it('rejects cards attached elsewhere by assignOwner during batch commits', () => {
+      for (const method of ['addMany', 'insertMany'] as const) {
+        const collection = new CardCollection<Card<string, string>>({ owner: 'alice' });
+        const third = new CardCollection<Card<string, string>>();
+        const item = card('hearts', 'A');
+        const originalAssignOwner = item.assignOwner.bind(item);
+
+        item.assignOwner = (owner: unknown): Card<string, string> => {
+          if (owner === 'alice') {
+            third.add(item);
+
+            return item;
+          }
+
+          return originalAssignOwner(owner);
+        };
+
+        const action = (): CardCollection<Card<string, string>> =>
+          method === 'addMany' ? collection.addMany([item]) : collection.insertMany(0, [item]);
+
+        expect(action).toThrow('already belongs to another collection');
+        expect(collection.size).toBe(0);
+        expect(third.size).toBe(0);
+        expect(item.owner).toBeUndefined();
+        expect(() => new CardCollection().add(item)).not.toThrow();
+      }
+    });
+
+    it('revalidates ownership-dependent duplicate policy after batch commits', () => {
+      for (const method of ['addMany', 'insertMany'] as const) {
+        const collection = new CardCollection<Card<string, string>>({
+          owner: 'alice',
+          duplicatePolicy: (existing, incoming): boolean =>
+            existing.owner === 'marked' && incoming.owner === 'marked',
+        });
+        const first = card('hearts', 'A');
+        const second = card('spades', 'K');
+        const originalFirstAssignOwner = first.assignOwner.bind(first);
+        const originalSecondAssignOwner = second.assignOwner.bind(second);
+
+        first.assignOwner = (): Card<string, string> => {
+          originalFirstAssignOwner('marked');
+          originalSecondAssignOwner('marked');
+
+          return first;
+        };
+        second.assignOwner = (): Card<string, string> => {
+          originalSecondAssignOwner('marked');
+
+          return second;
+        };
+
+        const action = (): CardCollection<Card<string, string>> =>
+          method === 'addMany'
+            ? collection.addMany([first, second])
+            : collection.insertMany(0, [first, second]);
+
+        expect(action).toThrow('duplicate policy');
+        expect(collection.size).toBe(0);
+        expect(first.owner).toBeUndefined();
+        expect(second.owner).toBeUndefined();
+        expect(() => new CardCollection().add(first)).not.toThrow();
+        expect(() => new CardCollection().add(second)).not.toThrow();
+      }
+    });
+
+    it('restores batch cards when two membership reads fail during rollback', () => {
+      for (const method of ['addMany', 'insertMany'] as const) {
+        const collection = new CardCollection<Card<string, string>>({ owner: 'alice' });
+        const targetCard = card('hearts', 'A');
+        const second = card('spades', 'K');
+        let membershipFailures = 0;
+        const handler = {
+          get(obj: Card<string, string>, property: PropertyKey): unknown {
+            if (membershipFailures > 0) {
+              membershipFailures -= 1;
+              throw new Error('membership read failed');
+            }
+
+            return (obj as unknown as Record<PropertyKey, unknown>)[property];
+          },
+        };
+        const proxyApi = (
+          globalThis as unknown as {
+            Proxy: {
+              revocable<T extends object>(target: T, handler: object): { proxy: T; revoke(): void };
+            };
+          }
+        ).Proxy;
+        const { proxy: first } = proxyApi.revocable(targetCard, handler);
+
+        second.assignOwner = (): Card<string, string> => {
+          membershipFailures = 2;
+          throw new Error('owner commit failed');
+        };
+
+        const action = (): CardCollection<Card<string, string>> =>
+          method === 'addMany'
+            ? collection.addMany([first, second])
+            : collection.insertMany(0, [first, second]);
+
+        expect(action).toThrow('owner commit failed');
+        expect(collection.size).toBe(0);
+        expect(membershipFailures).toBe(0);
+        expect(first.owner).toBeUndefined();
+        expect(() => new CardCollection().add(first)).not.toThrow();
+        expect(() => new CardCollection().add(second)).not.toThrow();
+      }
+    });
+
     it('rechecks batch membership after owner snapshot reads', () => {
       const collectionA = new CardCollection<Card<string, string>>();
       const collectionB = new CardCollection<Card<string, string>>();

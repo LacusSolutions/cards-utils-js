@@ -9,6 +9,7 @@ import {
   type CardData,
   detachCardFromCollection,
   getCardCollection,
+  getCardCollectionDescriptor,
   setCardOwner,
   setCardOwnerDirect,
 } from './card';
@@ -646,6 +647,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
           const card = cards[cardIndex];
 
           this._claimCard(card);
+          this._assertCardCommutable(card);
           attachCardToCollection(card, this);
           this._cards.splice(index + cardIndex, 0, card);
         }
@@ -1279,6 +1281,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    */
   protected _commitAdd(card: TCard): void {
     this._claimCard(card);
+    this._assertCardCommutable(card);
     attachCardToCollection(card, this);
     this._cards.push(card);
   }
@@ -1635,6 +1638,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
       try {
         action();
+        this._assertDuplicateInvariant();
         this._touch();
       } catch (error) {
         this._cards = previousCards;
@@ -1730,7 +1734,26 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       }
     }
 
-    return { collection, readable };
+    if (readable) {
+      return { collection, readable };
+    }
+
+    return getCardCollectionDescriptor(card);
+  }
+
+  /**
+   * Validates the duplicate policy across all cards after commit callbacks.
+   */
+  private _assertDuplicateInvariant(): void {
+    const earlier: TCard[] = [];
+
+    for (const card of this._cards) {
+      if (this._findDuplicate(card, earlier) !== undefined) {
+        throw new Error('cards-utils: card violates the collection duplicate policy');
+      }
+
+      earlier.push(card);
+    }
   }
 
   /**

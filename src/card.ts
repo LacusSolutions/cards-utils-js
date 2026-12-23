@@ -391,6 +391,42 @@ export function getCardCollection(card: CardLike): object | undefined {
 }
 
 /**
+ * Internal helper reading the membership slot's own data descriptor as a
+ * fallback when direct property reads fail.
+ *
+ * @param card Card instance.
+ * @returns Whether the slot was inspectable and its raw collection value.
+ */
+export function getCardCollectionDescriptor(card: CardLike): {
+  collection: object | undefined;
+  readable: boolean;
+} {
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(card, COLLECTION_SLOT) as
+      { value?: unknown } | undefined;
+
+    if (descriptor === undefined) {
+      return { collection: undefined, readable: true };
+    }
+
+    if (!('value' in descriptor)) {
+      return { collection: undefined, readable: false };
+    }
+
+    if (
+      descriptor.value !== undefined
+      && (descriptor.value === null || typeof descriptor.value !== 'object')
+    ) {
+      return { collection: undefined, readable: false };
+    }
+
+    return { collection: descriptor.value as object | undefined, readable: true };
+  } catch {
+    return { collection: undefined, readable: false };
+  }
+}
+
+/**
  * Internal helper reporting whether membership can be recorded on a card.
  *
  * @param card Card instance.
