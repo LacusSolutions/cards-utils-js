@@ -74,7 +74,7 @@ Invariants:
 
 ### Mutation and Lifecycle
 
-- Add/insert operations are atomic: validation, duplicate checks, membership rechecks, and writability checks run for the whole batch before mutation, and commit runs under the collection lock with prior storage and incoming cards' ownership/membership restored if an ownership or attachment callback throws. Callback-driven operations (`removeWhere`, `sort`, `shuffle`, add validation) reject structural collection changes made during callbacks via a state-version guard instead of committing stale state.
+- Add/insert operations are atomic: validation, duplicate checks, membership rechecks, and writability checks run for the whole batch before mutation; commit runs under the collection lock, rechecks membership after owner-snapshot callbacks, and restores prior storage plus writable incoming cards' ownership/membership if an ownership or attachment callback throws. If a callback makes an incoming card's owner unwritable (for example by freezing it after changing the owner), storage/membership can be restored but that owner change cannot be undone. Callback-driven operations (`removeWhere`, `sort`, `shuffle`, add validation) reject structural collection changes made during callbacks via a state-version guard instead of committing stale state.
 - `remove`, `removeById`, `removeAt`, `removeWhere`, `clear`, `discard` detach cards and release ownership per the rules above.
 - `shuffle` uses Fisher-Yates, validates random values in `[0, 1)`, and pre-generates random values so invalid sources do not partially shuffle.
 - `sort` uses a stable merge sort with the explicit comparator or configured default; it never assumes universal symbol/value ordering.
