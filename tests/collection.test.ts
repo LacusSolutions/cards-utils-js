@@ -462,6 +462,100 @@ describe('CardCollection', () => {
       expect(second.owner).toBe('alice');
     });
 
+    it('rejects batch additions when admission sequence cannot be recorded', () => {
+      for (const method of ['addMany', 'insertMany'] as const) {
+        const collection = new CardCollection<Card<string, string>>();
+        const item = card('hearts', 'A');
+
+        Object.defineProperty(item, '__cardsUtilsCollection', {
+          configurable: true,
+          enumerable: false,
+          value: undefined,
+          writable: true,
+        });
+        Object.preventExtensions(item);
+
+        const action = (): CardCollection<Card<string, string>> =>
+          method === 'addMany' ? collection.addMany([item]) : collection.insertMany(0, [item]);
+
+        expect(action).toThrow('admission sequence cannot be recorded');
+        expect(collection.size).toBe(0);
+        expect(collection.has(item)).toBe(false);
+      }
+    });
+
+    it('keeps storage consistent when rollback cannot detach a frozen attached card', () => {
+      for (const method of ['addMany', 'insertMany'] as const) {
+        const collection = new CardCollection<Card<string, string>>({ owner: 'alice' });
+        const first = card('hearts', 'A');
+        const secondTarget = card('spades', 'K');
+        let frozen = false;
+        const handler = {
+          get(obj: Card<string, string>, property: PropertyKey): unknown {
+            if (!frozen && property !== 'owner' && collection.has(first)) {
+              frozen = true;
+              Object.freeze(first);
+              throw new Error('membership read failed');
+            }
+
+            return (obj as unknown as Record<PropertyKey, unknown>)[property];
+          },
+        };
+        const proxyApi = (
+          globalThis as unknown as {
+            Proxy: {
+              revocable<T extends object>(target: T, handler: object): { proxy: T; revoke(): void };
+            };
+          }
+        ).Proxy;
+        const { proxy: second } = proxyApi.revocable(secondTarget, handler);
+
+        const action = (): CardCollection<Card<string, string>> =>
+          method === 'addMany'
+            ? collection.addMany([first, second])
+            : collection.insertMany(0, [first, second]);
+
+        expect(action).toThrow('membership read failed');
+        expect(collection.toArray()).toEqual([first]);
+        expect(collection.has(first)).toBe(true);
+        expect(() => collection.remove(first)).toThrow(TypeError);
+        expect(() => new CardCollection().add(first)).toThrow(
+          'already belongs to another collection',
+        );
+      }
+    });
+
+    it('restores source admission sequences after failed transfer rollback', () => {
+      const source = new CardCollection<Card<string, string>>({
+        duplicatePolicy: (existing, incoming): boolean =>
+          Number(existing.value) < Number(incoming.value),
+      });
+      const ten = card('hearts', '10');
+      const five = card('spades', '5');
+      const accepted = new CardCollection<Card<string, string>>();
+
+      accepted.addMany([card('clubs', '1'), card('diamonds', '2')]);
+      source.addMany([ten, five]);
+
+      const target: CardReceiver<Card<string, string>> = {
+        addMany: (cards): void => {
+          accepted.addMany(cards);
+          throw new Error('commit failed');
+        },
+        canAddMany: (): boolean => true,
+        remove: (item): Card<string, string> | undefined => accepted.remove(item),
+      };
+
+      expect(() => source.transferTo(target, ten)).toThrow('commit failed');
+      expect(source.toArray()).toEqual([ten, five]);
+      expect(accepted.size).toBe(2);
+
+      const one = card('clubs', '1');
+
+      expect(source.add(one)).toBe(source);
+      expect(source.toArray()).toEqual([ten, five, one]);
+    });
+
     it('rechecks each card immediately before attachment during batch commits', () => {
       for (const method of ['addMany', 'insertMany'] as const) {
         const third = new CardCollection<Card<string, string>>();

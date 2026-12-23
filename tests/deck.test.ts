@@ -441,6 +441,35 @@ describe('Deck', () => {
       );
     });
 
+    it('restores source admission sequences after failed deal rollback', () => {
+      const owner = 'alice';
+      const ten = card('hearts', '10');
+      const five = card('spades', '5');
+      const deck = new Deck({
+        cards: [ten, five],
+        owner,
+        duplicatePolicy: (existing, incoming): boolean =>
+          Number(existing.value) < Number(incoming.value),
+      });
+      const first = new CardCollection<Card<string, string>>();
+      const second = new CardCollection<Card<string, string>>({
+        validator: (item): boolean => item.owner === owner,
+      });
+
+      first.addMany([card('clubs', '1'), card('diamonds', '2')]);
+
+      expect(() => deck.deal(1, [first, second])).toThrow('rejected by the collection validator');
+      expect(deck.toArray()).toEqual([ten, five]);
+      expect(ten.owner).toBe(owner);
+      expect(five.owner).toBe(owner);
+      expect(first.size).toBe(2);
+
+      const one = card('clubs', '1');
+
+      expect(deck.add(one)).toBe(deck);
+      expect(deck.toArray()).toEqual([ten, five, one]);
+    });
+
     it('restores an owned deck without revalidation when recipient commit fails', () => {
       const owner = { name: 'table' };
       const cards = [card('hearts', 'A'), card('spades', 'K')];

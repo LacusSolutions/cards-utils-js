@@ -581,7 +581,7 @@ export function getCardAdmissionSequence(card: CardLike): number | undefined {
  * @param card Card instance.
  * @param sequence Monotonic admission sequence.
  */
-export function setCardAdmissionSequence(card: CardLike, sequence: number): void {
+export function setCardAdmissionSequence(card: CardLike, sequence: number | undefined): boolean {
   try {
     Object.defineProperty(card, ADMISSION_SLOT, {
       configurable: true,
@@ -589,7 +589,9 @@ export function setCardAdmissionSequence(card: CardLike, sequence: number): void
       value: sequence,
       writable: true,
     });
+
+    return true;
   } catch {
-    // Admission metadata is best-effort when a card is non-extensible.
+    return false;
   }
 }
