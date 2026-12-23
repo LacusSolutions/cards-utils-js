@@ -360,6 +360,77 @@ describe('CardCollection', () => {
       }
     });
 
+    it('avoids orphaned frozen cards when duplicate callbacks reject before attachment', () => {
+      const collection = new CardCollection<Card<string, string>>({
+        owner: 'alice',
+        duplicatePolicy: (existing, incoming): boolean => {
+          if (existing.value === 'A' && incoming.value === 'K' && incoming.owner === 'alice') {
+            Object.freeze(incoming);
+
+            return true;
+          }
+
+          return false;
+        },
+      });
+      const existing = card('hearts', 'A');
+      const incoming = card('spades', 'K');
+
+      collection.add(existing);
+
+      expect(() => collection.add(incoming)).toThrow('duplicate policy');
+      expect(collection.toArray()).toEqual([existing]);
+      expect(collection.has(incoming)).toBe(false);
+      expect(collection.remove(incoming)).toBeUndefined();
+      expect(() => new CardCollection().add(incoming)).toThrow(
+        'cannot track collection membership',
+      );
+    });
+
+    it('restores existing card owners when a batch commit rolls back', () => {
+      for (const method of ['addMany', 'insertMany'] as const) {
+        const collection = new CardCollection<Card<string, string>>({ owner: 'alice' });
+        const existing = card('clubs', '2');
+        const first = card('hearts', 'A');
+        const second = card('spades', 'K');
+        const originalFirstAssignOwner = first.assignOwner.bind(first);
+
+        collection.add(existing);
+
+        first.assignOwner = (owner: unknown): Card<string, string> => {
+          existing.clearOwner();
+
+          return originalFirstAssignOwner(owner);
+        };
+        second.assignOwner = (): Card<string, string> => {
+          throw new Error('owner commit failed');
+        };
+
+        const action = (): CardCollection<Card<string, string>> =>
+          method === 'addMany'
+            ? collection.addMany([first, second])
+            : collection.insertMany(0, [first, second]);
+
+        expect(action).toThrow('owner commit failed');
+        expect(collection.toArray()).toEqual([existing]);
+        expect(existing.owner).toBe('alice');
+      }
+    });
+
+    it('preserves existing/incoming argument order during duplicate revalidation', () => {
+      const collection = new CardCollection<Card<string, string>>({
+        duplicatePolicy: (existing, incoming): boolean =>
+          Number(existing.value) < Number(incoming.value),
+      });
+      const existing = card('hearts', '10');
+      const incoming = card('spades', '5');
+
+      collection.add(existing);
+
+      expect(collection.insert(0, incoming)).toBe(collection);
+      expect(collection.toArray()).toEqual([incoming, existing]);
+    });
+
     it('revalidates ownership-dependent duplicate policy after batch commits', () => {
       for (const method of ['addMany', 'insertMany'] as const) {
         const collection = new CardCollection<Card<string, string>>({

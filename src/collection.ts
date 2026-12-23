@@ -594,7 +594,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     if (cards.length > 0) {
       this._commitCardsAtomically(cards, () => {
         for (const card of cards) {
-          this._commitAdd(card);
+          attachCardToCollection(card, this);
+          this._cards.push(card);
         }
       });
     }
@@ -646,8 +647,6 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         for (let cardIndex = 0; cardIndex < cards.length; cardIndex += 1) {
           const card = cards[cardIndex];
 
-          this._claimCard(card);
-          this._assertCardCommutable(card);
           attachCardToCollection(card, this);
           this._cards.splice(index + cardIndex, 0, card);
         }
@@ -1275,18 +1274,6 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   }
 
   /**
-   * Commits a validated card addition.
-   *
-   * @param card Card to add.
-   */
-  protected _commitAdd(card: TCard): void {
-    this._claimCard(card);
-    this._assertCardCommutable(card);
-    attachCardToCollection(card, this);
-    this._cards.push(card);
-  }
-
-  /**
    * Finds an existing card conflicting with an incoming card under the active
    * duplicate policy.
    *
@@ -1621,11 +1608,15 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @param cards Incoming cards.
    * @param action Commit action.
    */
-  private _commitCardsAtomically(cards: readonly TCard[], action: () => void): void {
+  private _commitCardsAtomically(cards: readonly TCard[], attachAction: () => void): void {
     this._locked = true;
 
     try {
       const previousCards = this._cards.slice();
+      const existingOwners = previousCards.map((card): CardOwnerSnapshot<TCard> => ({
+        card,
+        owner: card.owner,
+      }));
       const states = cards.map((card): IncomingCardState<TCard> => ({
         card,
         collection: getCardCollection(card),
@@ -1637,11 +1628,25 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       }
 
       try {
-        action();
-        this._assertDuplicateInvariant();
+        for (const card of cards) {
+          this._claimCard(card);
+          this._assertCardCommutable(card);
+        }
+
+        this._assertBatchDuplicateInvariant(previousCards, cards);
+
+        for (const card of cards) {
+          this._assertCardCommutable(card);
+        }
+
+        attachAction();
         this._touch();
       } catch (error) {
         this._cards = previousCards;
+
+        for (const entry of existingOwners) {
+          this._restoreCardOwner(entry);
+        }
 
         for (const state of states) {
           this._restoreIncomingCardState(state);
@@ -1742,12 +1747,57 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   }
 
   /**
-   * Validates the duplicate policy across all cards after commit callbacks.
+   * Validates the duplicate policy across the admission sequence after
+   * ownership callbacks.
+   *
+   * @param existingCards Cards already stored before the batch.
+   * @param incomingCards Incoming cards in admission order.
    */
-  private _assertDuplicateInvariant(): void {
+  private _assertBatchDuplicateInvariant(
+    existingCards: readonly TCard[],
+    incomingCards: readonly TCard[],
+  ): void {
+    if (this._duplicatePolicy === 'allow') {
+      return;
+    }
+
+    if (this._duplicatePolicy === 'reject-id') {
+      const seenIds = Object.create(null) as Record<string, boolean>;
+
+      for (const card of existingCards) {
+        if (card.id !== undefined) {
+          if (seenIds[card.id] === true) {
+            throw new Error('cards-utils: card violates the collection duplicate policy');
+          }
+
+          seenIds[card.id] = true;
+        }
+      }
+
+      for (const card of incomingCards) {
+        if (card.id !== undefined) {
+          if (seenIds[card.id] === true) {
+            throw new Error('cards-utils: card violates the collection duplicate policy');
+          }
+
+          seenIds[card.id] = true;
+        }
+      }
+
+      return;
+    }
+
     const earlier: TCard[] = [];
 
-    for (const card of this._cards) {
+    for (const card of existingCards) {
+      if (this._findDuplicate(card, earlier) !== undefined) {
+        throw new Error('cards-utils: card violates the collection duplicate policy');
+      }
+
+      earlier.push(card);
+    }
+
+    for (const card of incomingCards) {
       if (this._findDuplicate(card, earlier) !== undefined) {
         throw new Error('cards-utils: card violates the collection duplicate policy');
       }
