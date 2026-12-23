@@ -332,6 +332,85 @@ describe('CardCollection', () => {
       expect(collection.toArray()).toEqual([existing]);
     });
 
+    it('rechecks batch membership after owner snapshot reads', () => {
+      const collectionA = new CardCollection<Card<string, string>>();
+      const collectionB = new CardCollection<Card<string, string>>();
+      const item = card('hearts', 'A');
+
+      let armed = true;
+
+      Object.defineProperty(item, 'owner', {
+        configurable: true,
+        get(this: Card): unknown {
+          if (armed) {
+            armed = false;
+            collectionB.add(item);
+          }
+
+          return originalCardOwnerGetter.call(this);
+        },
+      });
+
+      expect(() => collectionA.add(item)).toThrow('already belongs to another collection');
+      expect(collectionA.size).toBe(0);
+      expect(collectionB.toArray()).toEqual([item]);
+      expect(() => new CardCollection().add(item)).toThrow('already belongs to another collection');
+    });
+
+    it('rechecks inserted batch membership after owner snapshot reads', () => {
+      const collectionA = new CardCollection<Card<string, string>>();
+      const collectionB = new CardCollection<Card<string, string>>();
+      const existing = card('clubs', '2');
+      const item = card('hearts', 'A');
+
+      collectionA.add(existing);
+
+      let armed = true;
+
+      Object.defineProperty(item, 'owner', {
+        configurable: true,
+        get(this: Card): unknown {
+          if (armed) {
+            armed = false;
+            collectionB.add(item);
+          }
+
+          return originalCardOwnerGetter.call(this);
+        },
+      });
+
+      expect(() => collectionA.insert(0, item)).toThrow('already belongs to another collection');
+      expect(collectionA.toArray()).toEqual([existing]);
+      expect(collectionB.toArray()).toEqual([item]);
+      expect(() => new CardCollection().add(item)).toThrow('already belongs to another collection');
+    });
+
+    it('preserves holder state when reclaiming an incoming card fails', () => {
+      const collectionA = new CardCollection<Card<string, string>>({ owner: 'alice' });
+      const collectionB = new CardCollection<Card<string, string>>({ owner: 'bob' });
+      const item = card('hearts', 'A');
+      const originalAssignOwner = item.assignOwner.bind(item);
+
+      item.assignOwner = (owner: unknown): Card<string, string> => {
+        if (owner === 'alice') {
+          collectionB.add(item);
+          throw new Error('commit failed');
+        }
+
+        return originalAssignOwner(owner);
+      };
+      item.clearOwner = (): Card<string, string> => {
+        throw new Error('release failed');
+      };
+
+      expect(() => collectionA.add(item)).toThrow('commit failed');
+      expect(collectionA.size).toBe(0);
+      expect(collectionB.toArray()).toEqual([item]);
+      expect(collectionB.has(item)).toBe(true);
+      expect(item.owner).toBe('bob');
+      expect(() => new CardCollection().add(item)).toThrow('already belongs to another collection');
+    });
+
     it('restores addMany state when a later ownership commit throws', () => {
       const collection = new CardCollection({ owner: 'alice' });
       const existing = card('clubs', '2');

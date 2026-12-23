@@ -1629,6 +1629,10 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         owner: card.owner,
       }));
 
+      for (const card of cards) {
+        this._assertCardCommutable(card);
+      }
+
       try {
         action();
         this._touch();
@@ -1653,13 +1657,13 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @param state Saved incoming card state.
    */
   private _restoreIncomingCardState(state: IncomingCardState<TCard>): void {
-    let currentCollection: object | undefined;
+    const initialMembership = this._readCardMembership(state.card);
 
-    try {
-      currentCollection = getCardCollection(state.card);
-    } catch {
-      currentCollection = undefined;
+    if (!initialMembership.readable) {
+      return;
     }
+
+    const currentCollection = initialMembership.collection;
 
     if (currentCollection !== undefined && currentCollection !== (this as unknown as object)) {
       try {
@@ -1671,7 +1675,17 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
           }
         }
       } catch {
-        // Continue best-effort incoming-card restoration.
+        // Holder state remains; confirm membership below before restoring.
+      }
+
+      const postCleanupMembership = this._readCardMembership(state.card);
+
+      if (
+        !postCleanupMembership.readable
+        || (postCleanupMembership.collection !== undefined
+          && postCleanupMembership.collection !== (this as unknown as object))
+      ) {
+        return;
       }
     }
 
