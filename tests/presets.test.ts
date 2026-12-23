@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import { Card } from '../src/card';
+import { type AnyCard, Card } from '../src/card';
 import { Deck } from '../src/deck';
 import {
   createDeckByPreset,
@@ -278,16 +278,16 @@ describe('Deck presets', () => {
       expect(unique(deck.map((card) => card.value))).toEqual(['9', '10', 'J', 'Q', 'K', 'A']);
     });
 
-    it('creates a 48-card double Pinochle deck and allows single-pack configuration', () => {
+    it('creates a 48-card Pinochle deck and allows a single copy of each card', () => {
       const deck = createPinochleDeck();
-      const single = createPinochleDeck({ decks: 1 });
+      const single = createPinochleDeck({ copies: 1 });
 
       expect(deck.size).toBe(48);
       expect(single.size).toBe(24);
       expect(deck.filter((card) => card.symbol === 'hearts' && card.value === 'A').length).toBe(2);
       expect(unique(deck.map((card) => card.value))).toEqual(['A', '10', 'K', 'Q', 'J', '9']);
 
-      expect(() => createPinochleDeck({ decks: 3 as unknown as 1 })).toThrow(RangeError);
+      expect(() => createPinochleDeck({ copies: 3 as unknown as 1 })).toThrow(RangeError);
       expect(() => createPinochleDeck(null as unknown as PinochleDeckOptions)).toThrow(TypeError);
     });
 
@@ -324,6 +324,60 @@ describe('Deck presets', () => {
 
       expect(getDeckPreset('truco-gaucho')?.cardCount).toBe(40);
       expect(getDeckPreset('missing')).toBeUndefined();
+    });
+
+    it('contains every symbol and value combination exactly once per copy', () => {
+      for (const preset of listDeckPresets()) {
+        const counts: Record<string, number> = {};
+        const copies = preset.id === 'pinochle-48' ? 2 : 1;
+
+        deckPresets.createDeck(preset.id).forEach((card) => {
+          const key = `${String(card.symbol)}/${String(card.value)}`;
+
+          counts[key] = (counts[key] ?? 0) + 1;
+        });
+
+        expect([preset.id, Object.keys(counts).length]).toEqual([
+          preset.id,
+          preset.cardCount / copies,
+        ]);
+        expect(unique(Object.keys(counts).map((key) => counts[key]))).toEqual([copies]);
+      }
+    });
+
+    it('uses the suits of each regional variant', () => {
+      const suits = (id: string): unknown[] =>
+        unique(deckPresets.createDeck(id).map((card) => card.symbol)).sort();
+      const french = ['clubs', 'diamonds', 'hearts', 'spades'];
+      const spanish = ['bastos', 'copas', 'espadas', 'oros'];
+
+      for (const id of ['truco-paulista', 'truco-mineiro', 'euchre-24', 'pinochle-48']) {
+        expect(suits(id)).toEqual(french);
+      }
+
+      for (const id of ['truco-gaucho', 'spanish-40', 'spanish-48']) {
+        expect(suits(id)).toEqual(spanish);
+      }
+    });
+
+    it('forwards options for every preset without changing its registered size', () => {
+      for (const { id, cardCount } of listDeckPresets()) {
+        const options = {
+          copies: 1,
+          customize: (cards: AnyCard[]): AnyCard[] => cards.slice().reverse(),
+          owner: 'dealer',
+          size: 40,
+          validator: (): boolean => true,
+        };
+        const deck = deckPresets.createDeck(id, options);
+
+        expect([id, deck.size]).toEqual([id, cardCount]);
+        expect(deck.owner).toBe('dealer');
+        expect(deck.validator).toBe(options.validator);
+        expect(deck.get(0).isEquivalentTo(deckPresets.createDeck(id).get(cardCount - 1))).toBe(
+          true,
+        );
+      }
     });
 
     it('creates decks by preset id and forwards options', () => {

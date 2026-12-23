@@ -5,8 +5,8 @@ import { isInteger, isNonEmptyString, isObject } from './utils';
 /**
  * Options for creating a preset deck.
  */
-export type PresetDeckOptions<TCard extends AnyCard = AnyCard> = Omit<
-  DeckOptions<TCard>,
+export type PresetDeckOptions<TCard extends AnyCard = AnyCard, TOwner = unknown> = Omit<
+  DeckOptions<TCard, TOwner>,
   'cards' | 'factory'
 > & {
   /**
@@ -66,10 +66,10 @@ interface RegisteredPreset {
  * @param options Preset options.
  * @returns A new deck.
  */
-function createPresetDeck<TCard extends AnyCard>(
+function createPresetDeck<TCard extends AnyCard, TOwner>(
   generate: () => TCard[],
-  options: PresetDeckOptions<TCard> = {},
-): Deck<TCard> {
+  options: PresetDeckOptions<TCard, TOwner> = {},
+): Deck<TCard, TOwner> {
   if (!isObject(options) || Array.isArray(options)) {
     throw new TypeError('cards-utils: preset options must be an object');
   }
@@ -94,7 +94,7 @@ function createPresetDeck<TCard extends AnyCard>(
     return customized;
   };
 
-  const deckOptions: DeckOptions<TCard> = {
+  const deckOptions: DeckOptions<TCard, TOwner> = {
     cards: applyCustomize(generate()),
     factory: () => applyCustomize(generate()),
     owner: options.owner,
@@ -105,7 +105,7 @@ function createPresetDeck<TCard extends AnyCard>(
     validator: options.validator,
   };
 
-  return new Deck<TCard>(deckOptions);
+  return new Deck<TCard, TOwner>(deckOptions);
 }
 
 /**
@@ -180,7 +180,9 @@ function generateFrench52(): FrenchCard[] {
  * @param options Preset options.
  * @returns A new 52-card deck.
  */
-export function createStandardDeck(options: PresetDeckOptions<FrenchCard> = {}): Deck<FrenchCard> {
+export function createStandardDeck<TOwner = unknown>(
+  options: PresetDeckOptions<FrenchCard, TOwner> = {},
+): Deck<FrenchCard, TOwner> {
   return createPresetDeck(generateFrench52, options);
 }
 
@@ -224,9 +226,9 @@ function generateFrench54(): StandardDeckCard[] {
  * @param options Preset options.
  * @returns A new 54-card deck.
  */
-export function createStandardDeckWithJokers(
-  options: PresetDeckOptions<StandardDeckCard> = {},
-): Deck<StandardDeckCard> {
+export function createStandardDeckWithJokers<TOwner = unknown>(
+  options: PresetDeckOptions<StandardDeckCard, TOwner> = {},
+): Deck<StandardDeckCard, TOwner> {
   return createPresetDeck(generateFrench54, options);
 }
 
@@ -254,12 +256,12 @@ export type SpanishDeckSize = 40 | 48;
 /**
  * Options for creating a Spanish deck.
  */
-export type SpanishDeckOptions = {
+export type SpanishDeckOptions<TOwner = unknown> = {
   /**
    * Deck size. Defaults to `40`.
    */
   size?: SpanishDeckSize;
-} & PresetDeckOptions<SpanishCard>;
+} & PresetDeckOptions<SpanishCard, TOwner>;
 
 const SPANISH_SUITS: readonly SpanishSuit[] = ['oros', 'copas', 'espadas', 'bastos'];
 
@@ -289,7 +291,9 @@ function generateSpanish(size: SpanishDeckSize): SpanishCard[] {
  * @param options Preset options, including `size`.
  * @returns A new Spanish deck.
  */
-export function createSpanishDeck(options: SpanishDeckOptions = {}): Deck<SpanishCard> {
+export function createSpanishDeck<TOwner = unknown>(
+  options: SpanishDeckOptions<TOwner> = {},
+): Deck<SpanishCard, TOwner> {
   if (!isObject(options) || Array.isArray(options)) {
     throw new TypeError('cards-utils: preset options must be an object');
   }
@@ -398,10 +402,10 @@ function generateTruco(variant: TrucoVariant): TrucoCard[] {
  * @param options Preset options.
  * @returns A new Truco deck.
  */
-export function createTrucoDeck(
+export function createTrucoDeck<TOwner = unknown>(
   variant: TrucoVariant,
-  options: PresetDeckOptions<TrucoCard> = {},
-): Deck<TrucoCard> {
+  options: PresetDeckOptions<TrucoCard, TOwner> = {},
+): Deck<TrucoCard, TOwner> {
   if (variant !== 'paulista' && variant !== 'mineiro' && variant !== 'gaucho') {
     throw new RangeError('cards-utils: Truco variant must be "paulista", "mineiro", or "gaucho"');
   }
@@ -446,7 +450,9 @@ function generateGerman(): GermanCard[] {
  * @param options Preset options.
  * @returns A new German deck.
  */
-export function createGermanDeck(options: PresetDeckOptions<GermanCard> = {}): Deck<GermanCard> {
+export function createGermanDeck<TOwner = unknown>(
+  options: PresetDeckOptions<GermanCard, TOwner> = {},
+): Deck<GermanCard, TOwner> {
   return createPresetDeck(generateGerman, options);
 }
 
@@ -480,9 +486,9 @@ function generateElferRaus(): ElferRausCard[] {
  * @param options Preset options.
  * @returns A new Elfer Raus deck.
  */
-export function createElferRausDeck(
-  options: PresetDeckOptions<ElferRausCard> = {},
-): Deck<ElferRausCard> {
+export function createElferRausDeck<TOwner = unknown>(
+  options: PresetDeckOptions<ElferRausCard, TOwner> = {},
+): Deck<ElferRausCard, TOwner> {
   return createPresetDeck(generateElferRaus, options);
 }
 
@@ -600,7 +606,9 @@ function generateTarot(): TarotCard[] {
  * @param options Preset options.
  * @returns A new Tarot deck.
  */
-export function createTarotDeck(options: PresetDeckOptions<TarotCard> = {}): Deck<TarotCard> {
+export function createTarotDeck<TOwner = unknown>(
+  options: PresetDeckOptions<TarotCard, TOwner> = {},
+): Deck<TarotCard, TOwner> {
   return createPresetDeck(generateTarot, options);
 }
 
@@ -634,7 +642,9 @@ function generateEuchre(): EuchreCard[] {
  * @param options Preset options.
  * @returns A new Euchre deck.
  */
-export function createEuchreDeck(options: PresetDeckOptions<EuchreCard> = {}): Deck<EuchreCard> {
+export function createEuchreDeck<TOwner = unknown>(
+  options: PresetDeckOptions<EuchreCard, TOwner> = {},
+): Deck<EuchreCard, TOwner> {
   return createPresetDeck(generateEuchre, options);
 }
 
@@ -651,19 +661,20 @@ export type PinochleCard = Card<FrenchSuit, PinochleRank>;
 /**
  * Options for creating a Pinochle deck.
  */
-export type PinochleDeckOptions = {
+export type PinochleDeckOptions<TOwner = unknown> = {
   /**
-   * Number of standard 24-card Pinochle packs. Defaults to `2` (48 cards).
+   * Copies of each of the 24 distinct cards. Defaults to `2`, the standard
+   * 48-card Pinochle deck.
    */
-  decks?: 1 | 2;
-} & PresetDeckOptions<PinochleCard>;
+  copies?: 1 | 2;
+} & PresetDeckOptions<PinochleCard, TOwner>;
 
 const PINOCHLE_RANKS: readonly PinochleRank[] = ['A', '10', 'K', 'Q', 'J', '9'];
 
-function generatePinochle(decks: 1 | 2): PinochleCard[] {
+function generatePinochle(copies: 1 | 2): PinochleCard[] {
   const cards: PinochleCard[] = [];
 
-  for (let deckIndex = 0; deckIndex < decks; deckIndex += 1) {
+  for (let copy = 0; copy < copies; copy += 1) {
     for (const suit of FRENCH_SUITS) {
       for (const rank of PINOCHLE_RANKS) {
         cards.push(
@@ -680,23 +691,25 @@ function generatePinochle(decks: 1 | 2): PinochleCard[] {
 }
 
 /**
- * Creates a Pinochle deck with one or two 24-card packs.
+ * Creates a Pinochle deck: 24 distinct cards, two copies of each by default.
  *
- * @param options Preset options, including `decks`.
+ * @param options Preset options, including `copies`.
  * @returns A new Pinochle deck.
  */
-export function createPinochleDeck(options: PinochleDeckOptions = {}): Deck<PinochleCard> {
+export function createPinochleDeck<TOwner = unknown>(
+  options: PinochleDeckOptions<TOwner> = {},
+): Deck<PinochleCard, TOwner> {
   if (!isObject(options) || Array.isArray(options)) {
     throw new TypeError('cards-utils: preset options must be an object');
   }
 
-  const decks = options.decks === undefined ? 2 : options.decks;
+  const copies = options.copies === undefined ? 2 : options.copies;
 
-  if (decks !== 1 && decks !== 2) {
-    throw new RangeError('cards-utils: Pinochle deck count must be 1 or 2');
+  if (copies !== 1 && copies !== 2) {
+    throw new RangeError('cards-utils: Pinochle copies must be 1 or 2');
   }
 
-  return createPresetDeck(() => generatePinochle(decks), options);
+  return createPresetDeck(() => generatePinochle(copies), options);
 }
 
 /**
@@ -888,8 +901,8 @@ export const deckPresets = new DeckPresetRegistry()
   .register(
     makePreset<TrucoCard>(
       'truco-paulista',
-      'Truco Paulista / Mineiro deck',
-      '40 French-suited cards with ranks A, 2-7, Q, J, K used in Paulista and Mineiro Truco.',
+      'Truco Paulista deck',
+      '40 French-suited cards with ranks A, 2-7, Q, J, K used in Paulista Truco.',
       40,
       (options) => createTrucoDeck('paulista', options),
     ),
@@ -918,20 +931,7 @@ export const deckPresets = new DeckPresetRegistry()
       'Spanish 40-card deck',
       '40 Spanish-suited cards with ranks 1-7, sota, caballo, rey.',
       40,
-      (options) => {
-        const presetOptions: SpanishDeckOptions = {
-          owner: options?.owner,
-          duplicatePolicy: options?.duplicatePolicy,
-          areEquivalent: options?.areEquivalent,
-          comparator: options?.comparator,
-          random: options?.random,
-          validator: options?.validator,
-          customize: options?.customize,
-          size: 40,
-        };
-
-        return createSpanishDeck(presetOptions);
-      },
+      (options) => createSpanishDeck({ ...options, size: 40 }),
     ),
   )
   .register(
@@ -940,20 +940,7 @@ export const deckPresets = new DeckPresetRegistry()
       'Spanish 48-card deck',
       '48 Spanish-suited cards with ranks 1-9, sota, caballo, rey.',
       48,
-      (options) => {
-        const presetOptions: SpanishDeckOptions = {
-          owner: options?.owner,
-          duplicatePolicy: options?.duplicatePolicy,
-          areEquivalent: options?.areEquivalent,
-          comparator: options?.comparator,
-          random: options?.random,
-          validator: options?.validator,
-          customize: options?.customize,
-          size: 48,
-        };
-
-        return createSpanishDeck(presetOptions);
-      },
+      (options) => createSpanishDeck({ ...options, size: 48 }),
     ),
   )
   .register(
@@ -996,9 +983,9 @@ export const deckPresets = new DeckPresetRegistry()
     makePreset<PinochleCard>(
       'pinochle-48',
       'Pinochle 48-card deck',
-      'Two 24-card Pinochle packs with ranks A, 10, K, Q, J and 9 in four suits.',
+      'Two copies of ranks A, 10, K, Q, J and 9 in four French suits.',
       48,
-      createPinochleDeck,
+      (options) => createPinochleDeck({ ...options, copies: 2 }),
     ),
   );
 
