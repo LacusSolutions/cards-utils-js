@@ -8,8 +8,10 @@ import {
   type CardCloneOptions,
   type CardData,
   detachCardFromCollection,
+  getCardAdmissionSequence,
   getCardCollection,
   getCardCollectionDescriptor,
+  setCardAdmissionSequence,
   setCardOwner,
   setCardOwnerDirect,
 } from './card';
@@ -204,6 +206,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
   private _locked: boolean;
 
+  private _nextAdmissionSequence: number;
+
   /**
    * Creates a collection.
    *
@@ -217,6 +221,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     this._cards = [];
     this._version = 0;
     this._locked = false;
+    this._nextAdmissionSequence = 0;
     this._owner = options.owner;
     this._duplicatePolicy = this._resolveDuplicatePolicy(options.duplicatePolicy);
     this._areEquivalent = this._resolveEquivalence(options.areEquivalent);
@@ -594,7 +599,10 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     if (cards.length > 0) {
       this._commitCardsAtomically(cards, () => {
         for (const card of cards) {
+          this._assertCardCommutable(card);
           attachCardToCollection(card, this);
+          setCardAdmissionSequence(card, this._nextAdmissionSequence);
+          this._nextAdmissionSequence += 1;
           this._cards.push(card);
         }
       });
@@ -647,7 +655,10 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         for (let cardIndex = 0; cardIndex < cards.length; cardIndex += 1) {
           const card = cards[cardIndex];
 
+          this._assertCardCommutable(card);
           attachCardToCollection(card, this);
+          setCardAdmissionSequence(card, this._nextAdmissionSequence);
+          this._nextAdmissionSequence += 1;
           this._cards.splice(index + cardIndex, 0, card);
         }
       });
@@ -1613,6 +1624,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
     try {
       const previousCards = this._cards.slice();
+      const previousNextAdmissionSequence = this._nextAdmissionSequence;
       const existingOwners = previousCards.map((card): CardOwnerSnapshot<TCard> => ({
         card,
         owner: card.owner,
@@ -1643,9 +1655,10 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         this._touch();
       } catch (error) {
         this._cards = previousCards;
+        this._nextAdmissionSequence = previousNextAdmissionSequence;
 
         for (const entry of existingOwners) {
-          this._restoreCardOwner(entry);
+          this._restoreCardOwnerDirect(entry);
         }
 
         for (const state of states) {
@@ -1787,14 +1800,26 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       return;
     }
 
+    const orderedExisting = existingCards.map(
+      (card, index): { card: TCard; index: number; sequence: number } => ({
+        card,
+        index,
+        sequence: getCardAdmissionSequence(card) ?? index,
+      }),
+    );
+
+    orderedExisting.sort(
+      (left, right): number => left.sequence - right.sequence || left.index - right.index,
+    );
+
     const earlier: TCard[] = [];
 
-    for (const card of existingCards) {
-      if (this._findDuplicate(card, earlier) !== undefined) {
+    for (const entry of orderedExisting) {
+      if (this._findDuplicate(entry.card, earlier) !== undefined) {
         throw new Error('cards-utils: card violates the collection duplicate policy');
       }
 
-      earlier.push(card);
+      earlier.push(entry.card);
     }
 
     for (const card of incomingCards) {
@@ -1851,6 +1876,41 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         setCardOwnerDirect(entry.card, entry.owner);
       } catch {
         // Keep reconciling membership and remaining entries.
+      }
+    }
+  }
+
+  /**
+   * Restores an existing card owner via direct property writes only.
+   *
+   * @param entry Saved owner entry.
+   */
+  private _restoreCardOwnerDirect(entry: CardOwnerSnapshot<TCard>): void {
+    let needsOwnerRestore: boolean;
+
+    try {
+      needsOwnerRestore = !sameValue(entry.card.owner, entry.owner);
+    } catch {
+      needsOwnerRestore = true;
+    }
+
+    if (!needsOwnerRestore) {
+      return;
+    }
+
+    let ownerWritable: boolean;
+
+    try {
+      ownerWritable = canAssignCardOwner(entry.card);
+    } catch {
+      ownerWritable = false;
+    }
+
+    if (ownerWritable) {
+      try {
+        setCardOwnerDirect(entry.card, entry.owner);
+      } catch {
+        // Keep restoring remaining entries.
       }
     }
   }

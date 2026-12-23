@@ -556,3 +556,40 @@ export function setCardOwnerDirect(card: CardLike, owner: unknown): void {
     writable: descriptor.writable,
   });
 }
+
+const ADMISSION_SLOT = '__cardsUtilsAdmissionSequence';
+
+/**
+ * Internal helper reading a card's collection admission sequence.
+ *
+ * @param card Card instance.
+ * @returns Admission sequence or `undefined`.
+ */
+export function getCardAdmissionSequence(card: CardLike): number | undefined {
+  try {
+    const value = (card as unknown as Record<string, unknown>)[ADMISSION_SLOT];
+
+    return typeof value === 'number' && value === value ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Internal helper recording a card's collection admission sequence.
+ *
+ * @param card Card instance.
+ * @param sequence Monotonic admission sequence.
+ */
+export function setCardAdmissionSequence(card: CardLike, sequence: number): void {
+  try {
+    Object.defineProperty(card, ADMISSION_SLOT, {
+      configurable: true,
+      enumerable: false,
+      value: sequence,
+      writable: true,
+    });
+  } catch {
+    // Admission metadata is best-effort when a card is non-extensible.
+  }
+}
