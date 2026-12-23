@@ -174,6 +174,10 @@ export const DEFAULT_DUPLICATE_POLICY = 'reject-id' as const;
 
 const RESTORE_SLOT = '__cardsUtilsRestoreSnapshot';
 
+const OWNER_RESTORE_SLOT = '__cardsUtilsRestoreOwner';
+
+export const INTERNAL_COLLECTION_SLOT = '__cardsUtilsCollectionCore';
+
 export interface CardOwnerSnapshot<TCard extends AnyCard> {
   admission: null | number | undefined;
   card: TCard;
@@ -241,6 +245,15 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         owners: ReadonlyArray<CardOwnerSnapshot<TCard>>,
       ): void => {
         this._restoreSnapshot(snapshot, owners);
+      },
+      writable: false,
+    });
+
+    Object.defineProperty(this, OWNER_RESTORE_SLOT, {
+      configurable: false,
+      enumerable: false,
+      value: (owner: TOwner | undefined): void => {
+        this._owner = owner;
       },
       writable: false,
     });
@@ -612,6 +625,11 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
           }
 
           this._assertCardCommutable(card);
+
+          if (getCardCollection(card) !== undefined) {
+            throw new Error('cards-utils: card already belongs to another collection');
+          }
+
           attachCardToCollection(card, this);
 
           if (captureCardAdmissionSequence(card) !== admissionSequence) {
@@ -682,6 +700,11 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
           }
 
           this._assertCardCommutable(card);
+
+          if (getCardCollection(card) !== undefined) {
+            throw new Error('cards-utils: card already belongs to another collection');
+          }
+
           attachCardToCollection(card, this);
 
           if (captureCardAdmissionSequence(card) !== admissionSequence) {
@@ -850,6 +873,31 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
         if (card.owner !== undefined) {
           card.clearOwner();
+        }
+      }
+
+      let discardChanged = true;
+
+      for (let pass = 0; discardChanged && pass <= list.length; pass += 1) {
+        discardChanged = false;
+
+        for (let index = list.length - 1; index >= 0; index -= 1) {
+          const card = list[index];
+
+          if (card.owner !== undefined) {
+            card.clearOwner();
+            discardChanged = true;
+          }
+        }
+      }
+
+      for (const card of list) {
+        if (card.owner !== undefined && canAssignCardOwner(card)) {
+          try {
+            setCardOwnerDirect(card, undefined);
+          } catch {
+            // Keep releasing remaining cards.
+          }
         }
       }
 
@@ -1157,8 +1205,16 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       }));
 
       let receiverStarted = false;
+      let targetSnapshot: BuiltInCollectionSnapshot<TCard> | undefined;
 
       try {
+        const targetCollection = getBuiltInCollection<TCard>(target);
+
+        if (targetCollection !== undefined) {
+          targetSnapshot = createBuiltInCollectionSnapshot(targetCollection);
+          captureBuiltInCollectionOwners(targetSnapshot);
+        }
+
         if (!target.canAddMany(list)) {
           throw new Error('cards-utils: target collection cannot accept the transferred cards');
         }
@@ -1174,11 +1230,24 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         receiverStarted = true;
         target.addMany(list);
       } catch (error) {
-        if (receiverStarted) {
+        if (receiverStarted && targetSnapshot === undefined) {
           this._rollbackReceiver(target, list);
         }
 
         this._restoreSnapshot(previousCards, previousOwners);
+
+        if (targetSnapshot !== undefined) {
+          restoreBuiltInCollectionSnapshot(targetSnapshot, list);
+          restoreBuiltInCollectionOwner(targetSnapshot);
+        }
+
+        reconcileCardOwnerSnapshots(previousOwners, this);
+
+        if (targetSnapshot !== undefined) {
+          reconcileCardOwnerSnapshots(targetSnapshot.owners, targetSnapshot.collection);
+          restoreBuiltInCollectionOwner(targetSnapshot);
+        }
+
         throw error;
       }
     } finally {
@@ -1520,28 +1589,9 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       if (this._cards.indexOf(card) === -1) {
         throw new Error('cards-utils: card does not belong to this collection');
       }
-
-      this._assertCardReleasable(card);
     }
 
-    for (let index = cards.length - 1; index >= 0; index -= 1) {
-      const card = cards[index];
-
-      if (this._owner !== undefined && card.owner === this._owner) {
-        card.clearOwner();
-      }
-    }
-
-    for (const card of cards) {
-      if (!canDetachCardFromCollection(card)) {
-        throw new TypeError('cards-utils: card membership cannot be released');
-      }
-    }
-
-    for (const card of cards) {
-      detachCardFromCollection(card);
-    }
-
+    this._releaseCardsAtomically(cards);
     this._cards = this._cards.filter((card): boolean => cards.indexOf(card) === -1);
 
     if (cards.length > 0) {
@@ -1566,6 +1616,33 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
       if (this._owner !== undefined && card.owner === this._owner) {
         card.clearOwner();
+      }
+    }
+
+    let releaseChanged = true;
+
+    for (let pass = 0; releaseChanged && pass <= cards.length; pass += 1) {
+      releaseChanged = false;
+
+      for (let index = cards.length - 1; index >= 0; index -= 1) {
+        const card = cards[index];
+
+        if (this._owner !== undefined && card.owner === this._owner) {
+          card.clearOwner();
+          releaseChanged = true;
+        }
+      }
+    }
+
+    if (this._owner !== undefined) {
+      for (const card of cards) {
+        if (card.owner === this._owner && canAssignCardOwner(card)) {
+          try {
+            setCardOwnerDirect(card, undefined);
+          } catch {
+            // Keep releasing remaining cards.
+          }
+        }
       }
     }
 
@@ -1703,6 +1780,11 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         restoredCards.push(card);
       }
     }
+
+    reconcileCardOwnerSnapshots(
+      owners.filter((entry): boolean => restoredCards.indexOf(entry.card) !== -1),
+      this,
+    );
 
     this._cards = restoredCards;
     this._touch();
@@ -2299,4 +2381,177 @@ export function restoreCollectionSnapshot<TCard extends AnyCard, TOwner>(
       savedOwners: ReadonlyArray<CardOwnerSnapshot<TCard>>,
     ) => void
   )(snapshot, owners);
+}
+
+/**
+ * Internal snapshot captured for a built-in collection or deck recipient.
+ */
+export interface BuiltInCollectionSnapshot<TCard extends AnyCard> {
+  cards: TCard[];
+  collection: CardCollection<TCard, unknown>;
+  collectionOwner: unknown;
+  owners: Array<CardOwnerSnapshot<TCard>>;
+}
+
+/**
+ * Internal helper returning the underlying collection for built-in collections
+ * and decks.
+ *
+ * @param receiver Candidate receiver.
+ * @returns Underlying collection, or `undefined` for custom receivers.
+ */
+export function getBuiltInCollection<TCard extends AnyCard>(
+  receiver: unknown,
+): CardCollection<TCard, unknown> | undefined {
+  if (receiver instanceof CardCollection) {
+    return receiver as CardCollection<TCard, unknown>;
+  }
+
+  if (receiver === null || typeof receiver !== 'object') {
+    return undefined;
+  }
+
+  const core = (receiver as Record<string, unknown>)[INTERNAL_COLLECTION_SLOT];
+
+  return core instanceof CardCollection
+    ? (core as unknown as CardCollection<TCard, unknown>)
+    : undefined;
+}
+
+/**
+ * Internal helper creating an empty built-in collection snapshot.
+ *
+ * @param collection Built-in collection.
+ * @returns Snapshot structure to capture owners into.
+ */
+export function createBuiltInCollectionSnapshot<TCard extends AnyCard>(
+  collection: CardCollection<TCard, unknown>,
+): BuiltInCollectionSnapshot<TCard> {
+  return {
+    cards: collection.toArray(),
+    collection,
+    collectionOwner: collection.owner,
+    owners: [],
+  };
+}
+
+/**
+ * Internal helper capturing resident card owner/admission snapshots into an
+ * existing built-in collection snapshot.
+ *
+ * @param snapshot Built-in collection snapshot.
+ */
+export function captureBuiltInCollectionOwners<TCard extends AnyCard>(
+  snapshot: BuiltInCollectionSnapshot<TCard>,
+): void {
+  for (const card of snapshot.cards) {
+    snapshot.owners.push({
+      admission: requireCardAdmissionSequence(card),
+      card,
+      owner: card.owner,
+    });
+  }
+}
+
+function restoreCollectionOwnerDirect<TCard extends AnyCard, TOwner>(
+  collection: CardCollection<TCard, TOwner>,
+  owner: TOwner | undefined,
+): void {
+  const restore = (collection as unknown as Record<string, unknown>)[OWNER_RESTORE_SLOT];
+
+  if (typeof restore !== 'function') {
+    throw new TypeError('cards-utils: collection does not support owner restoration');
+  }
+
+  (restore as (savedOwner: TOwner | undefined) => void)(owner);
+}
+
+/**
+ * Internal helper restoring a built-in collection snapshot while preserving
+ * unrelated cards that arrived through separate successful operations.
+ *
+ * @param snapshot Built-in collection snapshot.
+ * @param incomingCards Cards whose removal belongs to the failed operation.
+ */
+export function restoreBuiltInCollectionSnapshot<TCard extends AnyCard>(
+  snapshot: BuiltInCollectionSnapshot<TCard>,
+  incomingCards: readonly TCard[] = [],
+): void {
+  const currentCards = snapshot.collection.toArray();
+  const extraCards = currentCards.filter(
+    (card): boolean => snapshot.cards.indexOf(card) === -1 && incomingCards.indexOf(card) === -1,
+  );
+  const restoredCards =
+    extraCards.length === 0 ? snapshot.cards : snapshot.cards.concat(extraCards);
+
+  restoreCollectionSnapshot(snapshot.collection, restoredCards, snapshot.owners);
+}
+
+/**
+ * Internal helper restoring a built-in collection's owner directly without
+ * invoking public ownership callbacks.
+ *
+ * @param snapshot Built-in collection snapshot.
+ */
+export function restoreBuiltInCollectionOwner<TCard extends AnyCard>(
+  snapshot: BuiltInCollectionSnapshot<TCard>,
+): void {
+  restoreCollectionOwnerDirect(snapshot.collection, snapshot.collectionOwner);
+}
+
+/**
+ * Internal helper reconciling saved owners via direct writes after all
+ * callback-producing restoration has finished.
+ *
+ * @param entries Saved owner entries.
+ * @param collection Optional collection whose stored cards should be
+ *   reconciled.
+ */
+export function reconcileCardOwnerSnapshots<TCard extends AnyCard>(
+  entries: ReadonlyArray<CardOwnerSnapshot<TCard>>,
+  collection?: object,
+): void {
+  for (const entry of entries) {
+    if (collection !== undefined) {
+      let membership: object | undefined;
+
+      try {
+        membership = getCardCollection(entry.card);
+      } catch {
+        continue;
+      }
+
+      if (membership !== undefined && membership !== collection) {
+        continue;
+      }
+    }
+
+    let needsOwnerRestore: boolean;
+
+    try {
+      needsOwnerRestore = !sameValue(entry.card.owner, entry.owner);
+    } catch {
+      needsOwnerRestore = true;
+    }
+
+    if (!needsOwnerRestore) {
+      continue;
+    }
+
+    let ownerWritable: boolean;
+
+    try {
+      ownerWritable = canAssignCardOwner(entry.card);
+    } catch {
+      ownerWritable = false;
+    }
+
+    if (ownerWritable) {
+      try {
+        setCardOwnerDirect(entry.card, entry.owner);
+      } catch {
+        // Keep reconciling remaining saved owners.
+      }
+    }
+  }
 }

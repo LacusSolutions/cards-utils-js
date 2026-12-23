@@ -505,6 +505,10 @@ export function attachCardToCollection(card: CardLike, collection: object): void
       PENDING_COLLECTIONS.delete(key);
     }
   }
+
+  if (getCardCollectionDescriptor(card).collection !== collection) {
+    throw new TypeError('cards-utils: card membership was not recorded');
+  }
 }
 
 /**

@@ -794,6 +794,97 @@ describe('CardCollection', () => {
       }
     });
 
+    it('rechecks membership after attachment probes before publishing membership', () => {
+      const admissionKey = '__cardsUtilsAdmissionSequence';
+      const membershipKey = '__cardsUtilsCollection';
+
+      for (const method of ['addMany', 'insertMany'] as const) {
+        const source = new CardCollection<Card<string, string>>();
+        const third = new CardCollection<Card<string, string>>();
+        const target = card('hearts', 'A');
+        let armed = false;
+        let trapFired = false;
+        const proxyApi = (
+          globalThis as unknown as {
+            Proxy: new <T extends object>(target: T, handler: object) => T;
+          }
+        ).Proxy;
+        const handler = {
+          defineProperty(
+            obj: Card<string, string>,
+            property: PropertyKey,
+            descriptor: PropertyDescriptor,
+          ): boolean {
+            if (!trapFired && property === admissionKey && typeof descriptor.value === 'number') {
+              trapFired = true;
+              armed = true;
+            }
+
+            Object.defineProperty(obj, property, descriptor);
+
+            return true;
+          },
+          getOwnPropertyDescriptor(
+            obj: Card<string, string>,
+            property: PropertyKey,
+          ): PropertyDescriptor | undefined {
+            if (armed && property === membershipKey) {
+              armed = false;
+              third.add(proxy);
+            }
+
+            return Object.getOwnPropertyDescriptor(obj, property);
+          },
+        };
+        const proxy = new proxyApi(target, handler);
+        const action = (): CardCollection<Card<string, string>> =>
+          method === 'addMany' ? source.addMany([proxy]) : source.insertMany(0, [proxy]);
+
+        expect(action).toThrow('already belongs to another collection');
+        expect(source.size).toBe(0);
+        expect(third.size).toBe(0);
+        expect(() => new CardCollection().add(proxy)).not.toThrow();
+      }
+    });
+
+    it('rejects membership attachment when defineProperty does not record the holder', () => {
+      const membershipKey = '__cardsUtilsCollection';
+
+      for (const method of ['addMany', 'insertMany'] as const) {
+        const collection = new CardCollection<Card<string, string>>();
+        const target = card('hearts', 'A');
+        let skipped = false;
+        const proxyApi = (
+          globalThis as unknown as {
+            Proxy: new <T extends object>(target: T, handler: object) => T;
+          }
+        ).Proxy;
+        const proxy = new proxyApi(target, {
+          defineProperty(
+            obj: Card<string, string>,
+            property: PropertyKey,
+            descriptor: PropertyDescriptor,
+          ): boolean {
+            if (property === membershipKey && !skipped) {
+              skipped = true;
+
+              return true;
+            }
+
+            Object.defineProperty(obj, property, descriptor);
+
+            return true;
+          },
+        });
+        const action = (): CardCollection<Card<string, string>> =>
+          method === 'addMany' ? collection.addMany([proxy]) : collection.insertMany(0, [proxy]);
+
+        expect(action).toThrow('membership was not recorded');
+        expect(collection.size).toBe(0);
+        expect(() => new CardCollection().add(proxy)).not.toThrow();
+      }
+    });
+
     it('keeps one collection holding the card when admission capture attaches it elsewhere', () => {
       const admissionKey = '__cardsUtilsAdmissionSequence';
       const membershipKey = '__cardsUtilsCollection';
@@ -2557,6 +2648,58 @@ describe('CardCollection', () => {
       );
     });
 
+    it('reconciles discarded owners after all release callbacks finish', () => {
+      const collection = new CardCollection<Card<string, string>>({ owner: 'alice' });
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+      const originalClearOwner = first.clearOwner.bind(first);
+
+      collection.addMany([first, second]);
+      first.clearOwner = (): Card<string, string> => {
+        second.assignOwner('alice');
+
+        return originalClearOwner();
+      };
+
+      expect(collection.discard([first, second])).toEqual([first, second]);
+      expect(collection.size).toBe(0);
+      expect(first.owner).toBeUndefined();
+      expect(second.owner).toBeUndefined();
+    });
+
+    it('reconciles owned owners after all release callbacks finish', () => {
+      for (const operation of ['clear', 'removeWhere', 'transfer'] as const) {
+        const collection = new CardCollection<Card<string, string>>({ owner: 'alice' });
+        const first = card('hearts', 'A');
+        const second = card('spades', 'K');
+        const originalClearOwner = first.clearOwner.bind(first);
+
+        collection.addMany([first, second]);
+        first.clearOwner = (): Card<string, string> => {
+          second.assignOwner('alice');
+
+          return originalClearOwner();
+        };
+
+        if (operation === 'clear') {
+          expect(collection.clear()).toBe(collection);
+          expect(collection.size).toBe(0);
+        } else if (operation === 'removeWhere') {
+          expect(collection.removeWhere((): boolean => true)).toEqual([first, second]);
+          expect(collection.size).toBe(0);
+        } else {
+          const target = new CardCollection<Card<string, string>>();
+
+          expect(collection.transferTo(target, [first, second])).toEqual([first, second]);
+          expect(collection.size).toBe(0);
+          expect(target.toArray()).toEqual([first, second]);
+        }
+
+        expect(first.owner).toBeUndefined();
+        expect(second.owner).toBeUndefined();
+      }
+    });
+
     it('restores all cards when a removeWhere release callback throws', () => {
       const collection = new CardCollection({ owner: 'alice' });
       const first = card('hearts', 'A');
@@ -2577,6 +2720,60 @@ describe('CardCollection', () => {
       expect(() => new CardCollection().add(second)).toThrow(
         'already belongs to another collection',
       );
+    });
+
+    it('reconciles source owners after restoration callbacks during transfer rollback', () => {
+      const source = new CardCollection<Card<string, string>>({ owner: 'alice' });
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+      const originalSecondAssignOwner = second.assignOwner.bind(second);
+      const target: CardReceiver<Card<string, string>> = {
+        addMany: (): void => {},
+        canAddMany: (cards): boolean => {
+          cards[1].clearOwner();
+
+          return false;
+        },
+        remove: (): Card<string, string> | undefined => undefined,
+      };
+
+      source.addMany([first, second]);
+      second.assignOwner = (owner: unknown): Card<string, string> => {
+        first.clearOwner();
+
+        return originalSecondAssignOwner(owner);
+      };
+
+      expect(() => source.transferTo(target, [first, second])).toThrow(
+        'target collection cannot accept the transferred cards',
+      );
+      expect(source.toArray()).toEqual([first, second]);
+      expect(first.owner).toBe('alice');
+      expect(second.owner).toBe('alice');
+    });
+
+    it('restores built-in transfer receiver ownership when preflight changes it', () => {
+      const source = new CardCollection<Card<string, string>>();
+      const target = new CardCollection<Card<string, string>>({ owner: 'alice' });
+      const resident = card('clubs', '2');
+      const incoming = card('hearts', 'A');
+
+      target.add(resident);
+      source.add(incoming);
+      target.canAddMany = (): boolean => {
+        target.assignOwner('temporary');
+        resident.assignOwner('hijacked');
+
+        return false;
+      };
+
+      expect(() => source.transferTo(target, incoming)).toThrow(
+        'target collection cannot accept the transferred cards',
+      );
+      expect(target.owner).toBe('alice');
+      expect(resident.owner).toBe('alice');
+      expect(target.toArray()).toEqual([resident]);
+      expect(source.toArray()).toEqual([incoming]);
     });
 
     it('restores source ownership when target preflight changes it before refusing', () => {

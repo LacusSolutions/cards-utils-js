@@ -550,6 +550,147 @@ describe('Deck', () => {
       expect(second.owner).toBe('table');
     });
 
+    it('restores partially captured deck owners when snapshot reads throw', () => {
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+      const deck = new Deck({ cards: [first, second], owner: 'table' });
+      const recipient = new CardCollection<Card<string, string>>();
+      let armed = true;
+
+      Object.defineProperty(second, 'owner', {
+        configurable: true,
+        get(this: Card): unknown {
+          if (armed) {
+            armed = false;
+            first.assignOwner('hijacked');
+            throw new Error('owner read failed');
+          }
+
+          return originalCardOwnerGetter.call(this);
+        },
+      });
+
+      expect(() => deck.deal(1, [recipient])).toThrow('owner read failed');
+      expect(deck.toArray()).toEqual([first, second]);
+      expect(first.owner).toBe('table');
+      expect(second.owner).toBe('table');
+      expect(recipient.size).toBe(0);
+    });
+
+    it('reconciles source owners after recipient restoration callbacks during deal rollback', () => {
+      const resident = card('clubs', '2');
+      const alice = new CardCollection<Card<string, string>>({ owner: 'alice' });
+      const first = card('hearts', 'A');
+      const originalResidentAssignOwner = resident.assignOwner.bind(resident);
+      const bob: CardReceiver<Card<string, string>> = {
+        addMany: (): void => {},
+        canAddMany: (): boolean => {
+          resident.assignOwner('hijacked');
+
+          return false;
+        },
+        remove: (): Card<string, string> | undefined => undefined,
+      };
+
+      alice.add(resident);
+      resident.assignOwner = (owner: unknown): Card<string, string> => {
+        if (owner === 'alice') {
+          first.clearOwner();
+        }
+
+        return originalResidentAssignOwner(owner);
+      };
+
+      const second = card('spades', 'K');
+      const deck = new Deck({ cards: [first, second], owner: 'table' });
+
+      expect(() => deck.deal(1, [alice, bob])).toThrow('recipient 1 cannot accept the dealt cards');
+      expect(resident.owner).toBe('alice');
+      expect(alice.owner).toBe('alice');
+      expect(alice.toArray()).toEqual([resident]);
+      expect(first.owner).toBe('table');
+      expect(second.owner).toBe('table');
+      expect(deck.toArray()).toEqual([first, second]);
+    });
+
+    it('restores recipient collection owners with resident cards after rejected preflight', () => {
+      const resident = card('clubs', '2');
+      const alice = new CardCollection<Card<string, string>>({ owner: 'alice' });
+      const first = card('hearts', 'A');
+      const bob: CardReceiver<Card<string, string>> = {
+        addMany: (): void => {},
+        canAddMany: (): boolean => {
+          alice.assignOwner('temporary');
+
+          return false;
+        },
+        remove: (): Card<string, string> | undefined => undefined,
+      };
+
+      alice.add(resident);
+
+      const second = card('spades', 'K');
+      const deck = new Deck({ cards: [first, second], owner: 'table' });
+
+      expect(() => deck.deal(1, [alice, bob])).toThrow('recipient 1 cannot accept the dealt cards');
+      expect(alice.owner).toBe('alice');
+      expect(resident.owner).toBe('alice');
+      expect(alice.toArray()).toEqual([resident]);
+      expect(deck.toArray()).toEqual([first, second]);
+    });
+
+    it('preserves separate successful transfers into a recipient during failed deal recovery', () => {
+      const resident = card('clubs', '2');
+      const alice = new CardCollection<Card<string, string>>({ owner: 'alice' });
+      const first = card('hearts', 'A');
+      const otherSource = new CardCollection<Card<string, string>>();
+      const extra = card('diamonds', '3');
+      const bob: CardReceiver<Card<string, string>> = {
+        addMany: (): void => {},
+        canAddMany: (): boolean => {
+          otherSource.transferTo(alice, extra);
+
+          return false;
+        },
+        remove: (): Card<string, string> | undefined => undefined,
+      };
+
+      alice.add(resident);
+      otherSource.add(extra);
+
+      const second = card('spades', 'K');
+      const deck = new Deck({ cards: [first, second], owner: 'table' });
+
+      expect(() => deck.deal(1, [alice, bob])).toThrow('recipient 1 cannot accept the dealt cards');
+      expect(alice.toArray()).toEqual([resident, extra]);
+      expect(alice.has(extra)).toBe(true);
+      expect(otherSource.size).toBe(0);
+      expect(deck.toArray()).toEqual([first, second]);
+    });
+
+    it('preserves source cards when a later source release callback freezes an earlier card', () => {
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+      const deck = new Deck({ cards: [first, second], owner: 'table' });
+      const recipient = new CardCollection<Card<string, string>>();
+
+      second.clearOwner = (): Card<string, string> => {
+        Object.freeze(first);
+        throw new Error('release failed');
+      };
+
+      expect(() => deck.deal(2, [recipient])).toThrow('release failed');
+      expect(deck.toArray()).toEqual([first, second]);
+      expect(deck.has(first)).toBe(true);
+      expect(deck.has(second)).toBe(true);
+      expect(first.owner).toBe('table');
+      expect(second.owner).toBe('table');
+      expect(recipient.size).toBe(0);
+      expect(() => new CardCollection().add(first)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
     it('restores the deck and recipients when a recipient fails after ownership release', () => {
       const table = { name: 'table' };
       const first = card('hearts', 'A');
