@@ -37,10 +37,27 @@ const externalDependencies = [
   ...Object.keys(packageMetaRest.peerDependencies || {}),
 ];
 
+/**
+ * Fails the build on unresolved imports, which would otherwise ship a bundle
+ * that only breaks at runtime.
+ *
+ * @param {import('rollup').RollupLog} warning Rollup warning.
+ * @param {(warning: import('rollup').RollupLog) => void} warn Default handler.
+ * @returns {void}
+ */
+function onwarn(warning, warn) {
+  if (warning.code === 'UNRESOLVED_IMPORT') {
+    throw new Error(warning.message);
+  }
+
+  warn(warning);
+}
+
 export default defineConfig([
   // UMD for legacy browsers (bundled, no external dependencies)
   {
     input: entryPoint,
+    onwarn,
     output: [
       {
         file: `dist/${umdDistFileName}.js`,
@@ -67,7 +84,7 @@ export default defineConfig([
       nodeResolvePlugin(),
       typeScriptPlugin(),
       babelPlugin({
-        babelHelpers: 'bundled',
+        babelHelpers: 'inline',
         extensions: ['.ts', '.js'],
         inputSourceMap: false,
         presets: [
@@ -86,6 +103,7 @@ export default defineConfig([
   // CommonJS
   {
     input: entryPoint,
+    onwarn,
     output: {
       file: 'dist/index.cjs',
       format: 'cjs',
@@ -98,6 +116,7 @@ export default defineConfig([
   },
   {
     input: entryPoint,
+    onwarn,
     output: {
       file: 'dist/index.d.cts',
       format: 'es',
@@ -109,6 +128,7 @@ export default defineConfig([
   // ES Module
   {
     input: entryPoint,
+    onwarn,
     output: {
       file: 'dist/index.mjs',
       format: 'es',
@@ -121,8 +141,9 @@ export default defineConfig([
   },
   {
     input: entryPoint,
+    onwarn,
     output: {
-      file: 'dist/index.d.ts',
+      file: 'dist/index.d.mts',
       format: 'es',
       banner,
     },
