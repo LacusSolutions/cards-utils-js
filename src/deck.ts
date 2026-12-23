@@ -1,4 +1,10 @@
-import { type AnyCard, Card, type CardData, getCardAdmissionSequence, setCardOwner } from './card';
+import {
+  type AnyCard,
+  captureCardAdmissionSequence,
+  Card,
+  type CardData,
+  setCardOwner,
+} from './card';
 import {
   type CardCallback,
   CardCollection,
@@ -759,7 +765,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
     try {
       const previousCards = this._collection.toArray();
       const previousOwners = previousCards.map((card): CardOwnerSnapshot<TCard> => ({
-        admission: getCardAdmissionSequence(card),
+        admission: captureCardAdmissionSequence(card),
         card,
         owner: card.owner,
       }));
@@ -860,7 +866,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       const nextCards = generated as TCard[];
       const previousCards = this._collection.toArray();
       const previousOwners = previousCards.map((card): CardOwnerSnapshot<TCard> => ({
-        admission: getCardAdmissionSequence(card),
+        admission: captureCardAdmissionSequence(card),
         card,
         owner: card.owner,
       }));

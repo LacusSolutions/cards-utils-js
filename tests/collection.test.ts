@@ -556,6 +556,224 @@ describe('CardCollection', () => {
       expect(source.toArray()).toEqual([ten, five, one]);
     });
 
+    it('restores writable non-configurable admission metadata on rollback', () => {
+      const collection = new CardCollection<Card<string, string>>({ owner: 'alice' });
+      const existing = card('hearts', 'A');
+      const incoming = card('spades', 'K');
+
+      collection.add(existing);
+
+      incoming.assignOwner = (): Card<string, string> => {
+        Object.defineProperty(existing, '__cardsUtilsAdmissionSequence', {
+          configurable: false,
+          enumerable: false,
+          value: 42,
+          writable: true,
+        });
+        throw new Error('owner failed');
+      };
+
+      expect(() => collection.add(incoming)).toThrow('owner failed');
+      expect((existing as unknown as Record<string, unknown>).__cardsUtilsAdmissionSequence).toBe(
+        0,
+      );
+    });
+
+    it('rejects admission metadata when defineProperty does not store it', () => {
+      const target = card('hearts', 'A');
+      const proxyApi = (
+        globalThis as unknown as {
+          Proxy: new <T extends object>(target: T, handler: object) => T;
+        }
+      ).Proxy;
+      const proxy = new proxyApi(target, {
+        defineProperty(): boolean {
+          return true;
+        },
+      });
+      const collection = new CardCollection<Card<string, string>>();
+
+      expect(() => collection.add(proxy)).toThrow('admission sequence cannot be recorded');
+      expect(collection.size).toBe(0);
+    });
+
+    it('rechecks membership after the admission write', () => {
+      for (const method of ['addMany', 'insertMany'] as const) {
+        const third = new CardCollection<Card<string, string>>();
+        const target = card('hearts', 'A');
+        let trapFired = false;
+        const proxyApi = (
+          globalThis as unknown as {
+            Proxy: new <T extends object>(target: T, handler: object) => T;
+          }
+        ).Proxy;
+        const handler = {
+          defineProperty(
+            obj: Card<string, string>,
+            property: PropertyKey,
+            descriptor: PropertyDescriptor,
+          ): boolean {
+            if (!trapFired && property === '__cardsUtilsAdmissionSequence') {
+              trapFired = true;
+              third.add(proxy);
+            }
+
+            Object.defineProperty(obj, property, descriptor);
+
+            return true;
+          },
+        };
+
+        const proxy = new proxyApi(target, handler);
+
+        const collection = new CardCollection<Card<string, string>>();
+        const action = (): CardCollection<Card<string, string>> =>
+          method === 'addMany' ? collection.addMany([proxy]) : collection.insertMany(0, [proxy]);
+
+        expect(action).toThrow('already belongs to another collection');
+        expect(collection.size).toBe(0);
+        expect(third.size).toBe(0);
+        expect(() => new CardCollection().add(proxy)).not.toThrow();
+      }
+    });
+
+    it('does not erase admission sequences when snapshot capture is unreadable', () => {
+      const admissionKey = '__cardsUtilsAdmissionSequence';
+      const source = new CardCollection<Card<string, string>>({
+        duplicatePolicy: (existing, incoming): boolean =>
+          Number(existing.value) < Number(incoming.value),
+      });
+      const tenTarget = card('hearts', '10');
+      const five = card('spades', '5');
+      let armed = false;
+      let admissionReadsToFail = 0;
+      const handler = {
+        get(obj: Card<string, string>, property: PropertyKey): unknown {
+          if (armed && property === admissionKey && admissionReadsToFail > 0) {
+            admissionReadsToFail -= 1;
+            throw new Error('admission read failed');
+          }
+
+          return (obj as unknown as Record<PropertyKey, unknown>)[property];
+        },
+      };
+      const proxyApi = (
+        globalThis as unknown as {
+          Proxy: {
+            revocable<T extends object>(target: T, handler: object): { proxy: T; revoke(): void };
+          };
+        }
+      ).Proxy;
+      const { proxy: ten } = proxyApi.revocable(tenTarget, handler);
+      const accepted = new CardCollection<Card<string, string>>();
+
+      source.addMany([ten, five]);
+      accepted.addMany([card('clubs', '1'), card('diamonds', '2')]);
+
+      const target: CardReceiver<Card<string, string>> = {
+        addMany: (cards): void => {
+          accepted.addMany(cards);
+          throw new Error('commit failed');
+        },
+        canAddMany: (): boolean => true,
+        remove: (item): Card<string, string> | undefined => accepted.remove(item),
+      };
+
+      armed = true;
+      admissionReadsToFail = 2;
+
+      expect(() => source.transferTo(target, ten)).toThrow('commit failed');
+      expect(source.toArray()).toEqual([ten, five]);
+      expect(accepted.size).toBe(2);
+
+      const one = card('clubs', '1');
+
+      expect(source.add(one)).toBe(source);
+      expect(source.toArray()).toEqual([ten, five, one]);
+    });
+
+    it('reapplies existing owners after incoming-card cleanup', () => {
+      for (const method of ['addMany', 'insertMany'] as const) {
+        const collection = new CardCollection<Card<string, string>>({ owner: 'alice' });
+        const existing = card('clubs', '2');
+        const third = new CardCollection<Card<string, string>>({ owner: 'bob' });
+        const incoming = card('hearts', 'A');
+        const originalAssignOwner = incoming.assignOwner.bind(incoming);
+
+        collection.add(existing);
+
+        incoming.assignOwner = (owner: unknown): Card<string, string> => {
+          if (owner === 'alice') {
+            third.add(incoming);
+            throw new Error('commit failed');
+          }
+
+          return originalAssignOwner(owner);
+        };
+        incoming.clearOwner = (): Card<string, string> => {
+          existing.clearOwner();
+          throw new Error('release failed');
+        };
+
+        const action = (): CardCollection<Card<string, string>> =>
+          method === 'addMany'
+            ? collection.addMany([incoming])
+            : collection.insertMany(0, [incoming]);
+
+        expect(action).toThrow('commit failed');
+        expect(collection.toArray()).toEqual([existing]);
+        expect(existing.owner).toBe('alice');
+        expect(third.has(incoming)).toBe(true);
+      }
+    });
+
+    it('advances version when rollback retains a card', () => {
+      const first = card('hearts', 'A', 'dup');
+      const secondTarget = card('spades', 'K');
+      const candidate = card('clubs', '2', 'dup');
+      let frozen = false;
+      const handler = {
+        get(obj: Card<string, string>, property: PropertyKey): unknown {
+          if (!frozen && property !== 'owner' && collection.has(first)) {
+            frozen = true;
+            Object.freeze(first);
+            throw new Error('membership read failed');
+          }
+
+          return (obj as unknown as Record<PropertyKey, unknown>)[property];
+        },
+      };
+      const proxyApi = (
+        globalThis as unknown as {
+          Proxy: {
+            revocable<T extends object>(target: T, handler: object): { proxy: T; revoke(): void };
+          };
+        }
+      ).Proxy;
+      const { proxy: second } = proxyApi.revocable(secondTarget, handler);
+      let triggered = false;
+
+      const collection = new CardCollection<Card<string, string>>({
+        validator: (item): boolean => {
+          if (!triggered && item === candidate) {
+            triggered = true;
+
+            try {
+              collection.addMany([first, second]);
+            } catch {
+              // Expected nested batch failure retaining the frozen first card.
+            }
+          }
+
+          return true;
+        },
+      });
+
+      expect(collection.canAdd(candidate)).toBe(false);
+      expect(collection.toArray()).toEqual([first]);
+      expect(collection.has(first)).toBe(true);
+    });
+
     it('rechecks each card immediately before attachment during batch commits', () => {
       for (const method of ['addMany', 'insertMany'] as const) {
         const third = new CardCollection<Card<string, string>>();

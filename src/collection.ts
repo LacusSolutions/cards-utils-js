@@ -4,6 +4,7 @@ import {
   canAssignCardOwner,
   canAttachCardToCollection,
   canDetachCardFromCollection,
+  captureCardAdmissionSequence,
   Card,
   type CardCloneOptions,
   type CardData,
@@ -173,13 +174,13 @@ export const DEFAULT_DUPLICATE_POLICY = 'reject-id' as const;
 const RESTORE_SLOT = '__cardsUtilsRestoreSnapshot';
 
 export interface CardOwnerSnapshot<TCard extends AnyCard> {
-  admission: number | undefined;
+  admission: null | number | undefined;
   card: TCard;
   owner: unknown;
 }
 
 interface IncomingCardState<TCard extends AnyCard> {
-  admission: number | undefined;
+  admission: null | number | undefined;
   card: TCard;
   collection: object | undefined;
   owner: unknown;
@@ -607,6 +608,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
             throw new TypeError('cards-utils: card admission sequence cannot be recorded');
           }
 
+          this._assertCardCommutable(card);
           this._nextAdmissionSequence += 1;
           attachCardToCollection(card, this);
           this._cards.push(card);
@@ -667,6 +669,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
             throw new TypeError('cards-utils: card admission sequence cannot be recorded');
           }
 
+          this._assertCardCommutable(card);
           this._nextAdmissionSequence += 1;
           attachCardToCollection(card, this);
           this._cards.splice(index + cardIndex, 0, card);
@@ -696,7 +699,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
       const snapshot = this._cards.slice();
       const owners = snapshot.map((storedCard): CardOwnerSnapshot<TCard> => ({
-        admission: getCardAdmissionSequence(storedCard),
+        admission: captureCardAdmissionSequence(storedCard),
         card: storedCard,
         owner: storedCard.owner,
       }));
@@ -1134,7 +1137,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     try {
       const previousCards = this._cards.slice();
       const previousOwners = previousCards.map((card): CardOwnerSnapshot<TCard> => ({
-        admission: getCardAdmissionSequence(card),
+        admission: captureCardAdmissionSequence(card),
         card,
         owner: card.owner,
       }));
@@ -1478,7 +1481,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     try {
       const snapshot = this._cards.slice();
       const owners = snapshot.map((card): CardOwnerSnapshot<TCard> => ({
-        admission: getCardAdmissionSequence(card),
+        admission: captureCardAdmissionSequence(card),
         card,
         owner: card.owner,
       }));
@@ -1645,12 +1648,12 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       const previousCards = this._cards.slice();
       const previousNextAdmissionSequence = this._nextAdmissionSequence;
       const existingOwners = previousCards.map((card): CardOwnerSnapshot<TCard> => ({
-        admission: getCardAdmissionSequence(card),
+        admission: captureCardAdmissionSequence(card),
         card,
         owner: card.owner,
       }));
       const states = cards.map((card): IncomingCardState<TCard> => ({
-        admission: getCardAdmissionSequence(card),
+        admission: captureCardAdmissionSequence(card),
         card,
         collection: getCardCollection(card),
         owner: card.owner,
@@ -1678,16 +1681,12 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         this._cards = previousCards;
         this._nextAdmissionSequence = previousNextAdmissionSequence;
 
-        for (const entry of existingOwners) {
-          this._restoreCardOwnerDirect(entry);
-          this._restoreCardAdmission(entry);
-        }
-
         for (const state of states) {
           this._restoreIncomingCardState(state);
         }
 
         let nextSequence = previousNextAdmissionSequence;
+        let retainedCard = false;
 
         for (const state of states) {
           const membership = this._readCardMembership(state.card);
@@ -1695,6 +1694,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
           if (membership.readable && membership.collection === (this as unknown as object)) {
             if (this._cards.indexOf(state.card) === -1) {
               this._cards.push(state.card);
+              retainedCard = true;
             }
 
             const sequence = getCardAdmissionSequence(state.card);
@@ -1706,6 +1706,16 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         }
 
         this._nextAdmissionSequence = nextSequence;
+
+        for (const entry of existingOwners) {
+          this._restoreCardOwnerDirect(entry);
+          this._restoreCardAdmission(entry);
+        }
+
+        if (retainedCard) {
+          this._touch();
+        }
+
         throw error;
       }
     } finally {
@@ -1772,7 +1782,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       membershipRestored = false;
     }
 
-    if (membershipRestored) {
+    if (membershipRestored && state.admission !== null) {
       setCardAdmissionSequence(state.card, state.admission);
     }
   }
@@ -1933,7 +1943,9 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @param entry Saved owner/admission entry.
    */
   private _restoreCardAdmission(entry: CardOwnerSnapshot<TCard>): void {
-    setCardAdmissionSequence(entry.card, entry.admission);
+    if (entry.admission !== null) {
+      setCardAdmissionSequence(entry.card, entry.admission);
+    }
   }
 
   /**

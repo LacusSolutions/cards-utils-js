@@ -559,6 +559,53 @@ export function setCardOwnerDirect(card: CardLike, owner: unknown): void {
 
 const ADMISSION_SLOT = '__cardsUtilsAdmissionSequence';
 
+function readCardAdmissionSequence(card: CardLike): {
+  readable: boolean;
+  value: number | undefined;
+} {
+  let raw: unknown;
+  let readable = false;
+
+  for (let attempt = 0; attempt < 2 && !readable; attempt += 1) {
+    try {
+      raw = (card as unknown as Record<string, unknown>)[ADMISSION_SLOT];
+      readable = true;
+    } catch {
+      readable = false;
+    }
+  }
+
+  if (!readable) {
+    try {
+      const descriptor = Object.getOwnPropertyDescriptor(card, ADMISSION_SLOT) as
+        { value?: unknown } | undefined;
+
+      if (descriptor === undefined) {
+        return { readable: true, value: undefined };
+      }
+
+      if (!('value' in descriptor)) {
+        return { readable: false, value: undefined };
+      }
+
+      raw = descriptor.value;
+      readable = true;
+    } catch {
+      return { readable: false, value: undefined };
+    }
+  }
+
+  if (raw === undefined) {
+    return { readable: true, value: undefined };
+  }
+
+  if (typeof raw === 'number' && raw === raw) {
+    return { readable: true, value: raw };
+  }
+
+  return { readable: false, value: undefined };
+}
+
 /**
  * Internal helper reading a card's collection admission sequence.
  *
@@ -566,13 +613,22 @@ const ADMISSION_SLOT = '__cardsUtilsAdmissionSequence';
  * @returns Admission sequence or `undefined`.
  */
 export function getCardAdmissionSequence(card: CardLike): number | undefined {
-  try {
-    const value = (card as unknown as Record<string, unknown>)[ADMISSION_SLOT];
+  const info = readCardAdmissionSequence(card);
 
-    return typeof value === 'number' && value === value ? value : undefined;
-  } catch {
-    return undefined;
-  }
+  return info.readable ? info.value : undefined;
+}
+
+/**
+ * Internal helper capturing a card's admission sequence with an explicit
+ * unreadable sentinel so rollback does not mistake failure for absence.
+ *
+ * @param card Card instance.
+ * @returns Sequence, `undefined` when known absent, or `null` when unreadable.
+ */
+export function captureCardAdmissionSequence(card: CardLike): null | number | undefined {
+  const info = readCardAdmissionSequence(card);
+
+  return info.readable ? info.value : null;
 }
 
 /**
@@ -580,17 +636,40 @@ export function getCardAdmissionSequence(card: CardLike): number | undefined {
  *
  * @param card Card instance.
  * @param sequence Monotonic admission sequence.
+ * @returns Whether the requested sequence is stored and verified.
  */
 export function setCardAdmissionSequence(card: CardLike, sequence: number | undefined): boolean {
   try {
-    Object.defineProperty(card, ADMISSION_SLOT, {
-      configurable: true,
-      enumerable: false,
-      value: sequence,
-      writable: true,
-    });
+    const descriptor = Object.getOwnPropertyDescriptor(card, ADMISSION_SLOT) as
+      PropertyDescriptor | undefined;
 
-    return true;
+    if (descriptor !== undefined) {
+      if (descriptor.writable !== true && descriptor.configurable !== true) {
+        return false;
+      }
+
+      if (!('value' in descriptor) && descriptor.configurable !== true) {
+        return false;
+      }
+
+      Object.defineProperty(card, ADMISSION_SLOT, {
+        configurable: descriptor.configurable === true,
+        enumerable: descriptor.enumerable === true,
+        value: sequence,
+        writable: descriptor.writable === true || descriptor.configurable === true,
+      });
+    } else {
+      Object.defineProperty(card, ADMISSION_SLOT, {
+        configurable: true,
+        enumerable: false,
+        value: sequence,
+        writable: true,
+      });
+    }
+
+    const stored = (card as unknown as Record<string, unknown>)[ADMISSION_SLOT];
+
+    return stored === sequence;
   } catch {
     return false;
   }
