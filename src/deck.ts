@@ -1,8 +1,8 @@
 import {
   type AnyCard,
-  captureCardAdmissionSequence,
   Card,
   type CardData,
+  requireCardAdmissionSequence,
   setCardOwner,
 } from './card';
 import {
@@ -50,6 +50,12 @@ export interface DealOptions {
  * Distribution strategy for dealing cards.
  */
 export type DealStrategy = 'block' | 'round-robin';
+
+interface BuiltInRecipientSnapshot<TCard extends AnyCard> {
+  cards: TCard[];
+  collection: CardCollection<TCard, unknown>;
+  owners: Array<CardOwnerSnapshot<TCard>>;
+}
 
 /**
  * An ordered deck of cards with drawing, peeking, dealing, and reset support.
@@ -765,10 +771,14 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
     try {
       const previousCards = this._collection.toArray();
       const previousOwners = previousCards.map((card): CardOwnerSnapshot<TCard> => ({
-        admission: captureCardAdmissionSequence(card),
+        admission: requireCardAdmissionSequence(card),
         card,
         owner: card.owner,
       }));
+      const recipientSnapshots = recipients.map(
+        (recipient): BuiltInRecipientSnapshot<TCard> | undefined =>
+          this._snapshotBuiltInRecipient(recipient),
+      );
       const dealtCards = previousCards.slice(0, total);
       const hands: TCard[][] = recipients.map((): TCard[] => []);
 
@@ -788,16 +798,16 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
         }
       }
 
-      for (let index = 0; index < recipients.length; index += 1) {
-        if (!recipients[index].canAddMany(hands[index])) {
-          throw new Error(`cards-utils: recipient ${index} cannot accept the dealt cards`);
-        }
-      }
-
       let completed = 0;
       let recipientStarted = false;
 
       try {
+        for (let index = 0; index < recipients.length; index += 1) {
+          if (!recipients[index].canAddMany(hands[index])) {
+            throw new Error(`cards-utils: recipient ${index} cannot accept the dealt cards`);
+          }
+        }
+
         for (let index = 0; index < total; index += 1) {
           this._collection.removeAt(0);
         }
@@ -811,11 +821,20 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       } catch (error) {
         if (recipientStarted) {
           for (let index = 0; index <= completed && index < recipients.length; index += 1) {
-            this._rollbackRecipient(recipients[index], hands[index]);
+            if (recipientSnapshots[index] === undefined) {
+              this._rollbackRecipient(recipients[index], hands[index]);
+            }
           }
         }
 
         restoreCollectionSnapshot(this._collection, previousCards, previousOwners);
+
+        for (const snapshot of recipientSnapshots) {
+          if (snapshot !== undefined) {
+            restoreCollectionSnapshot(snapshot.collection, snapshot.cards, snapshot.owners);
+          }
+        }
+
         throw error;
       }
 
@@ -866,7 +885,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       const nextCards = generated as TCard[];
       const previousCards = this._collection.toArray();
       const previousOwners = previousCards.map((card): CardOwnerSnapshot<TCard> => ({
-        admission: captureCardAdmissionSequence(card),
+        admission: requireCardAdmissionSequence(card),
         card,
         owner: card.owner,
       }));
@@ -943,6 +962,42 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
     }
 
     return clone;
+  }
+
+  /**
+   * Snapshots a built-in collection/deck recipient so failed deals can restore
+   * resident card ownership and membership changed by recipient callbacks.
+   *
+   * @param recipient Deal recipient.
+   * @returns Snapshot for built-in recipients, or `undefined` for custom
+   *   receivers.
+   */
+  private _snapshotBuiltInRecipient(
+    recipient: CardReceiver<TCard>,
+  ): BuiltInRecipientSnapshot<TCard> | undefined {
+    let collection: CardCollection<TCard, unknown> | undefined;
+
+    if (recipient instanceof CardCollection) {
+      collection = recipient as CardCollection<TCard, unknown>;
+    } else if (recipient instanceof Deck) {
+      collection = recipient._collection as unknown as CardCollection<TCard, unknown>;
+    }
+
+    if (collection === undefined) {
+      return undefined;
+    }
+
+    const cards = collection.toArray();
+
+    return {
+      cards,
+      collection,
+      owners: cards.map((card): CardOwnerSnapshot<TCard> => ({
+        admission: requireCardAdmissionSequence(card),
+        card,
+        owner: card.owner,
+      })),
+    };
   }
 
   /**

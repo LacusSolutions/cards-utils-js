@@ -380,6 +380,8 @@ export type AnyCard<TOwner = unknown> = Card<unknown, unknown, object, TOwner>;
 
 const COLLECTION_SLOT = '__cardsUtilsCollection';
 
+const PENDING_COLLECTIONS = new WeakMap<object, object>();
+
 /**
  * Internal helper returning the collection currently holding a card.
  *
@@ -387,6 +389,12 @@ const COLLECTION_SLOT = '__cardsUtilsCollection';
  * @returns The owning collection or `undefined`.
  */
 export function getCardCollection(card: CardLike): object | undefined {
+  const pending = PENDING_COLLECTIONS.get(card as unknown as object);
+
+  if (pending !== undefined) {
+    return pending;
+  }
+
   return (card as unknown as Record<string, unknown>)[COLLECTION_SLOT] as object | undefined;
 }
 
@@ -481,12 +489,22 @@ export function canAssignCardOwner(card: CardLike): boolean {
  * @param collection Owning collection.
  */
 export function attachCardToCollection(card: CardLike, collection: object): void {
-  Object.defineProperty(card, COLLECTION_SLOT, {
-    configurable: true,
-    enumerable: false,
-    value: collection,
-    writable: true,
-  });
+  const key = card as unknown as object;
+
+  PENDING_COLLECTIONS.set(key, collection);
+
+  try {
+    Object.defineProperty(card, COLLECTION_SLOT, {
+      configurable: true,
+      enumerable: false,
+      value: collection,
+      writable: true,
+    });
+  } finally {
+    if (PENDING_COLLECTIONS.get(key) === collection) {
+      PENDING_COLLECTIONS.delete(key);
+    }
+  }
 }
 
 /**
@@ -629,6 +647,23 @@ export function captureCardAdmissionSequence(card: CardLike): null | number | un
   const info = readCardAdmissionSequence(card);
 
   return info.readable ? info.value : null;
+}
+
+/**
+ * Internal helper capturing a card's admission sequence, rejecting unreadable
+ * metadata before a transaction mutates card state.
+ *
+ * @param card Card instance.
+ * @returns Sequence or `undefined` when known absent.
+ */
+export function requireCardAdmissionSequence(card: CardLike): number | undefined {
+  const admission = captureCardAdmissionSequence(card);
+
+  if (admission === null) {
+    throw new TypeError('cards-utils: card admission sequence cannot be captured');
+  }
+
+  return admission;
 }
 
 /**

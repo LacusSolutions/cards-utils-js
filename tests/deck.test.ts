@@ -492,6 +492,64 @@ describe('Deck', () => {
       expect(cards.every((item): boolean => item.owner === owner)).toBe(true);
     });
 
+    it('restores deck ownership when recipient preflight changes it before refusing', () => {
+      const first = card('hearts', 'A');
+      const deck = new Deck({ cards: [first], owner: 'table' });
+      const recipient: CardReceiver<Card<string, string>> = {
+        addMany: (): void => {},
+        canAddMany: (hand): boolean => {
+          hand[0].assignOwner('hijacked');
+
+          return false;
+        },
+        remove: (): Card<string, string> | undefined => undefined,
+      };
+
+      expect(() => deck.deal(1, [recipient])).toThrow('recipient 0 cannot accept the dealt cards');
+      expect(deck.toArray()).toEqual([first]);
+      expect(first.owner).toBe('table');
+    });
+
+    it('restores resident recipient ownership after a later hand fails during commit', () => {
+      const resident = card('clubs', '2');
+      const alice = new CardCollection<Card<string, string>>({ owner: 'alice' });
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+      let bobChecks = 0;
+
+      alice.add(resident);
+
+      const originalFirstAssignOwner = first.assignOwner.bind(first);
+      let hijackResident = false;
+
+      first.assignOwner = (owner: unknown): Card<string, string> => {
+        if (hijackResident) {
+          resident.assignOwner('hijacked');
+        }
+
+        return originalFirstAssignOwner(owner);
+      };
+
+      const bob = new CardCollection<Card<string, string>>({
+        owner: 'bob',
+        validator: (): boolean => {
+          bobChecks += 1;
+
+          return bobChecks === 1;
+        },
+      });
+      const deck = new Deck({ cards: [first, second], owner: 'table' });
+
+      hijackResident = true;
+      expect(() => deck.deal(1, [alice, bob])).toThrow('rejected by the collection validator');
+      expect(resident.owner).toBe('alice');
+      expect(alice.toArray()).toEqual([resident]);
+      expect(bob.size).toBe(0);
+      expect(deck.toArray()).toEqual([first, second]);
+      expect(first.owner).toBe('table');
+      expect(second.owner).toBe('table');
+    });
+
     it('restores the deck and recipients when a recipient fails after ownership release', () => {
       const table = { name: 'table' };
       const first = card('hearts', 'A');

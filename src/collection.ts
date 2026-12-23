@@ -12,6 +12,7 @@ import {
   getCardAdmissionSequence,
   getCardCollection,
   getCardCollectionDescriptor,
+  requireCardAdmissionSequence,
   setCardAdmissionSequence,
   setCardOwner,
   setCardOwnerDirect,
@@ -717,7 +718,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
       const snapshot = this._cards.slice();
       const owners = snapshot.map((storedCard): CardOwnerSnapshot<TCard> => ({
-        admission: captureCardAdmissionSequence(storedCard),
+        admission: requireCardAdmissionSequence(storedCard),
         card: storedCard,
         owner: storedCard.owner,
       }));
@@ -812,14 +813,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     }
 
     return this._runRemovalTransaction('removeWhere', () => {
-      for (const card of removed) {
-        this._assertCardReleasable(card);
-      }
-
-      for (const card of removed) {
-        this._releaseCard(card);
-      }
-
+      this._releaseCardsAtomically(removed);
       this._cards = kept;
       this._touch();
 
@@ -851,16 +845,25 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         }
       }
 
-      for (const card of list) {
-        const cardIndex = this._cards.indexOf(card);
+      for (let index = list.length - 1; index >= 0; index -= 1) {
+        const card = list[index];
 
-        if (cardIndex !== -1) {
-          this._cards.splice(cardIndex, 1);
+        if (card.owner !== undefined) {
+          card.clearOwner();
         }
-
-        detachCardFromCollection(card);
-        card.clearOwner();
       }
+
+      for (const card of list) {
+        if (!canDetachCardFromCollection(card)) {
+          throw new TypeError('cards-utils: card membership cannot be released');
+        }
+      }
+
+      for (const card of list) {
+        detachCardFromCollection(card);
+      }
+
+      this._cards = this._cards.filter((card): boolean => list.indexOf(card) === -1);
 
       if (list.length > 0) {
         this._touch();
@@ -879,14 +882,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     this._assertUnlocked('clear');
 
     return this._runRemovalTransaction('clear', () => {
-      for (const card of this._cards) {
-        this._assertCardReleasable(card);
-      }
-
-      for (const card of this._cards) {
-        this._releaseCard(card);
-      }
-
+      this._releaseCardsAtomically(this._cards.slice());
       this._cards = [];
       this._touch();
 
@@ -1155,27 +1151,25 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     try {
       const previousCards = this._cards.slice();
       const previousOwners = previousCards.map((card): CardOwnerSnapshot<TCard> => ({
-        admission: captureCardAdmissionSequence(card),
+        admission: requireCardAdmissionSequence(card),
         card,
         owner: card.owner,
       }));
 
-      if (!target.canAddMany(list)) {
-        throw new Error('cards-utils: target collection cannot accept the transferred cards');
-      }
-
-      this._assertUnmodified(version, 'transfer preflight');
-
-      for (const card of list) {
-        this._assertCardReleasable(card);
-      }
-
       let receiverStarted = false;
 
       try {
-        for (const card of list) {
-          this._removeCardLocked(card);
+        if (!target.canAddMany(list)) {
+          throw new Error('cards-utils: target collection cannot accept the transferred cards');
         }
+
+        this._assertUnmodified(version, 'transfer preflight');
+
+        for (const card of list) {
+          this._assertCardReleasable(card);
+        }
+
+        this._removeCardsLocked(list);
 
         receiverStarted = true;
         target.addMany(list);
@@ -1499,7 +1493,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     try {
       const snapshot = this._cards.slice();
       const owners = snapshot.map((card): CardOwnerSnapshot<TCard> => ({
-        admission: captureCardAdmissionSequence(card),
+        admission: requireCardAdmissionSequence(card),
         card,
         owner: card.owner,
       }));
@@ -1516,20 +1510,74 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   }
 
   /**
-   * Removes a card while the collection lock is already held.
+   * Removes cards while the collection lock is already held, finishing
+   * ownership release callbacks before detaching any membership marker.
    *
-   * @param card Card to remove.
+   * @param cards Cards to remove.
    */
-  private _removeCardLocked(card: TCard): void {
-    const index = this._cards.indexOf(card);
+  private _removeCardsLocked(cards: readonly TCard[]): void {
+    for (const card of cards) {
+      if (this._cards.indexOf(card) === -1) {
+        throw new Error('cards-utils: card does not belong to this collection');
+      }
 
-    if (index === -1) {
-      throw new Error('cards-utils: card does not belong to this collection');
+      this._assertCardReleasable(card);
     }
 
-    this._releaseCard(card);
-    this._cards.splice(index, 1);
-    this._touch();
+    for (let index = cards.length - 1; index >= 0; index -= 1) {
+      const card = cards[index];
+
+      if (this._owner !== undefined && card.owner === this._owner) {
+        card.clearOwner();
+      }
+    }
+
+    for (const card of cards) {
+      if (!canDetachCardFromCollection(card)) {
+        throw new TypeError('cards-utils: card membership cannot be released');
+      }
+    }
+
+    for (const card of cards) {
+      detachCardFromCollection(card);
+    }
+
+    this._cards = this._cards.filter((card): boolean => cards.indexOf(card) === -1);
+
+    if (cards.length > 0) {
+      this._touch();
+    }
+  }
+
+  /**
+   * Releases multiple owned cards after preflight, running ownership callbacks
+   * before validating and detaching membership so a freezing callback cannot
+   * strand an earlier detached card.
+   *
+   * @param cards Cards to release.
+   */
+  private _releaseCardsAtomically(cards: readonly TCard[]): void {
+    for (const card of cards) {
+      this._assertCardReleasable(card);
+    }
+
+    for (let index = cards.length - 1; index >= 0; index -= 1) {
+      const card = cards[index];
+
+      if (this._owner !== undefined && card.owner === this._owner) {
+        card.clearOwner();
+      }
+    }
+
+    for (const card of cards) {
+      if (!canDetachCardFromCollection(card)) {
+        throw new TypeError('cards-utils: card membership cannot be released');
+      }
+    }
+
+    for (const card of cards) {
+      detachCardFromCollection(card);
+    }
   }
 
   /**
@@ -1674,12 +1722,12 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       const previousCards = this._cards.slice();
       const previousNextAdmissionSequence = this._nextAdmissionSequence;
       const existingOwners = previousCards.map((card): CardOwnerSnapshot<TCard> => ({
-        admission: captureCardAdmissionSequence(card),
+        admission: requireCardAdmissionSequence(card),
         card,
         owner: card.owner,
       }));
       const states = cards.map((card): IncomingCardState<TCard> => ({
-        admission: captureCardAdmissionSequence(card),
+        admission: requireCardAdmissionSequence(card),
         card,
         collection: getCardCollection(card),
         owner: card.owner,

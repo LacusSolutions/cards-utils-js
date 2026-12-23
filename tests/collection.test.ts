@@ -700,6 +700,100 @@ describe('CardCollection', () => {
       }
     });
 
+    it('rejects batch additions when admission sequence capture fails before mutation', () => {
+      const admissionKey = '__cardsUtilsAdmissionSequence';
+
+      for (const method of ['addMany', 'insertMany'] as const) {
+        const collection = new CardCollection<Card<string, string>>({ owner: 'alice' });
+        const target = card('hearts', 'A');
+        let remainingReadFailures = 2;
+        let descriptorFails = true;
+        const proxyApi = (
+          globalThis as unknown as {
+            Proxy: new <T extends object>(target: T, handler: object) => T;
+          }
+        ).Proxy;
+        const proxy = new proxyApi(target, {
+          get(obj: Card<string, string>, property: PropertyKey): unknown {
+            if (property === admissionKey && remainingReadFailures > 0) {
+              remainingReadFailures -= 1;
+              throw new Error('admission read failed');
+            }
+
+            return (obj as unknown as Record<PropertyKey, unknown>)[property];
+          },
+          getOwnPropertyDescriptor(
+            obj: Card<string, string>,
+            property: PropertyKey,
+          ): PropertyDescriptor | undefined {
+            if (property === admissionKey && descriptorFails) {
+              descriptorFails = false;
+              throw new Error('admission descriptor failed');
+            }
+
+            return Object.getOwnPropertyDescriptor(obj, property);
+          },
+        });
+        const action = (): CardCollection<Card<string, string>> =>
+          method === 'addMany' ? collection.addMany([proxy]) : collection.insertMany(0, [proxy]);
+
+        expect(action).toThrow('admission sequence cannot be captured');
+        expect(collection.size).toBe(0);
+        expect(collection.has(proxy)).toBe(false);
+        expect(proxy.owner).toBeUndefined();
+        expect(() => new CardCollection().add(proxy)).not.toThrow();
+      }
+    });
+
+    it('publishes membership before Proxy attachment traps can admit the card elsewhere', () => {
+      const membershipKey = '__cardsUtilsCollection';
+
+      for (const method of ['addMany', 'insertMany'] as const) {
+        const source = new CardCollection<Card<string, string>>();
+        const third = new CardCollection<Card<string, string>>();
+        const target = card('hearts', 'A');
+        let trapFired = false;
+        let nestedError: unknown;
+        const proxyApi = (
+          globalThis as unknown as {
+            Proxy: new <T extends object>(target: T, handler: object) => T;
+          }
+        ).Proxy;
+        const handler = {
+          defineProperty(
+            obj: Card<string, string>,
+            property: PropertyKey,
+            descriptor: PropertyDescriptor,
+          ): boolean {
+            if (property === membershipKey && !trapFired) {
+              trapFired = true;
+
+              try {
+                third.add(proxy);
+              } catch (error) {
+                nestedError = error;
+              }
+            }
+
+            Object.defineProperty(obj, property, descriptor);
+
+            return true;
+          },
+        };
+        const proxy = new proxyApi(target, handler);
+        const action = (): CardCollection<Card<string, string>> =>
+          method === 'addMany' ? source.addMany([proxy]) : source.insertMany(0, [proxy]);
+
+        expect(action).not.toThrow();
+        expect(source.toArray()).toEqual([proxy]);
+        expect(third.size).toBe(0);
+        expect(nestedError).toBeInstanceOf(Error);
+        expect(() => new CardCollection().add(proxy)).toThrow(
+          'already belongs to another collection',
+        );
+      }
+    });
+
     it('keeps one collection holding the card when admission capture attaches it elsewhere', () => {
       const admissionKey = '__cardsUtilsAdmissionSequence';
       const membershipKey = '__cardsUtilsCollection';
@@ -2413,6 +2507,56 @@ describe('CardCollection', () => {
       expect(() => new CardCollection().add(item)).toThrow('already belongs to another collection');
     });
 
+    it('keeps discarded cards in storage when a later callback freezes an earlier card', () => {
+      const collection = new CardCollection<Card<string, string>>({ owner: 'alice' });
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+
+      collection.addMany([first, second]);
+      second.clearOwner = (): Card<string, string> => {
+        Object.freeze(first);
+        throw new Error('release failed');
+      };
+
+      expect(() => collection.discard([first, second])).toThrow('release failed');
+      expect(collection.toArray()).toEqual([first, second]);
+      expect(collection.has(first)).toBe(true);
+      expect(collection.has(second)).toBe(true);
+      expect(first.owner).toBe('alice');
+      expect(second.owner).toBe('alice');
+      expect(() => new CardCollection().add(first)).toThrow(
+        'already belongs to another collection',
+      );
+      expect(() => new CardCollection().add(second)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
+    it('keeps cards in storage when a later clear callback freezes an earlier card', () => {
+      const collection = new CardCollection<Card<string, string>>({ owner: 'alice' });
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+
+      collection.addMany([first, second]);
+      second.clearOwner = (): Card<string, string> => {
+        Object.freeze(first);
+        throw new Error('release failed');
+      };
+
+      expect(() => collection.clear()).toThrow('release failed');
+      expect(collection.toArray()).toEqual([first, second]);
+      expect(collection.has(first)).toBe(true);
+      expect(collection.has(second)).toBe(true);
+      expect(first.owner).toBe('alice');
+      expect(second.owner).toBe('alice');
+      expect(() => new CardCollection().add(first)).toThrow(
+        'already belongs to another collection',
+      );
+      expect(() => new CardCollection().add(second)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
     it('restores all cards when a removeWhere release callback throws', () => {
       const collection = new CardCollection({ owner: 'alice' });
       const first = card('hearts', 'A');
@@ -2433,6 +2577,29 @@ describe('CardCollection', () => {
       expect(() => new CardCollection().add(second)).toThrow(
         'already belongs to another collection',
       );
+    });
+
+    it('restores source ownership when target preflight changes it before refusing', () => {
+      const source = new CardCollection<Card<string, string>>({ owner: 'alice' });
+      const item = card('hearts', 'A');
+
+      source.add(item);
+
+      const target: CardReceiver<Card<string, string>> = {
+        addMany: (): void => {},
+        canAddMany: (cards): boolean => {
+          cards[0].assignOwner('hijacked');
+
+          return false;
+        },
+        remove: (): Card<string, string> | undefined => undefined,
+      };
+
+      expect(() => source.transferTo(target, item)).toThrow(
+        'target collection cannot accept the transferred cards',
+      );
+      expect(source.toArray()).toEqual([item]);
+      expect(item.owner).toBe('alice');
     });
 
     it('does not mutate source when the target rejects cards', () => {
