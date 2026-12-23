@@ -611,6 +611,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
           }
 
           this._assertCardCommutable(card);
+          attachCardToCollection(card, this);
 
           if (captureCardAdmissionSequence(card) !== admissionSequence) {
             throw new TypeError(
@@ -619,7 +620,6 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
           }
 
           this._nextAdmissionSequence += 1;
-          attachCardToCollection(card, this);
           this._cards.push(card);
         }
       });
@@ -681,6 +681,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
           }
 
           this._assertCardCommutable(card);
+          attachCardToCollection(card, this);
 
           if (captureCardAdmissionSequence(card) !== admissionSequence) {
             throw new TypeError(
@@ -689,7 +690,6 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
           }
 
           this._nextAdmissionSequence += 1;
-          attachCardToCollection(card, this);
           this._cards.splice(index + cardIndex, 0, card);
         }
       });

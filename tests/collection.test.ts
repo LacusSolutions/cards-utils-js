@@ -700,6 +700,58 @@ describe('CardCollection', () => {
       }
     });
 
+    it('keeps one collection holding the card when admission capture attaches it elsewhere', () => {
+      const admissionKey = '__cardsUtilsAdmissionSequence';
+      const membershipKey = '__cardsUtilsCollection';
+
+      for (const method of ['addMany', 'insertMany'] as const) {
+        const source = new CardCollection<Card<string, string>>();
+        const third = new CardCollection<Card<string, string>>();
+        const target = card('hearts', 'A');
+        let phase = 0;
+        const proxyApi = (
+          globalThis as unknown as {
+            Proxy: new <T extends object>(target: T, handler: object) => T;
+          }
+        ).Proxy;
+        const handler = {
+          defineProperty(
+            obj: Card<string, string>,
+            property: PropertyKey,
+            descriptor: PropertyDescriptor,
+          ): boolean {
+            if (phase === 0 && property === admissionKey && typeof descriptor.value === 'number') {
+              phase = 1;
+            }
+
+            Object.defineProperty(obj, property, descriptor);
+
+            return true;
+          },
+          get(obj: Card<string, string>, property: PropertyKey): unknown {
+            if (property === membershipKey && phase === 1) {
+              phase = 2;
+            } else if (property === admissionKey && phase === 2) {
+              phase = 0;
+              third.add(proxy);
+            }
+
+            return (obj as unknown as Record<PropertyKey, unknown>)[property];
+          },
+        };
+        const proxy = new proxyApi(target, handler);
+        const action = (): CardCollection<Card<string, string>> =>
+          method === 'addMany' ? source.addMany([proxy]) : source.insertMany(0, [proxy]);
+
+        expect(action).not.toThrow();
+        expect(source.toArray()).toEqual([proxy]);
+        expect(third.size).toBe(0);
+        expect(() => new CardCollection().add(proxy)).toThrow(
+          'already belongs to another collection',
+        );
+      }
+    });
+
     it('reapplies incoming owners after restoring existing-card admission metadata', () => {
       const admissionKey = '__cardsUtilsAdmissionSequence';
 
