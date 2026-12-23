@@ -29,7 +29,7 @@ $ bun add cards-utils
 
 ## Import
 
-The package exposes named exports only, so bundlers can tree-shake unused APIs.
+The package exposes named exports only and has no runtime dependencies.
 
 ```js
 // ES Modules
@@ -59,7 +59,7 @@ The library models game-agnostic card primitives:
 
 - `Card` — an individual card with generic `symbol`, `value`, metadata, optional physical `id`, and ownership.
 - `CardCollection` — an ordered mutable collection usable as a deck, hand, pile, or zone.
-- `Deck` — a `CardCollection` with top-of-deck drawing, peeking, dealing, and factory reset.
+- `Deck` — wraps a `CardCollection` and adds top-of-deck drawing, peeking, dealing, and factory reset.
 - `presets` — ready-to-use factories for standard and regional card systems.
 
 ### Card
@@ -142,7 +142,8 @@ The same card instance is always rejected twice in one collection, and a card in
 - `canAdd`, `canAddMany`.
 - `shuffle` — Fisher-Yates with an injectable `random` source.
 - `sort` — stable merge sort using an explicit or configured comparator.
-- `reverse`, `cut`, `groupBy`, `groupBySymbol`, `groupByValue`, `groupByCategory`.
+- `reverse`, `cut`, `groupBy`, `groupBySymbol`, `groupByValue`, `groupByCategory`. Structured symbols and values are grouped by content; `groupBy` compares keys by identity.
+- Iteration callbacks see the cards present at the start, so they may add, remove, or transfer cards.
 - `assignOwner`, `clearOwner`, `owner`.
 - `clone`, `toJSON`.
 
@@ -201,7 +202,7 @@ Preset factories return fresh `Deck` instances with new `Card` objects on every 
 | `elfer-raus-80`      | `createElferRausDeck()`           | 80 cards, numbers 1–20 in four colors                   |
 | `tarot-78`           | `createTarotDeck()`               | 22 major arcana + 56 minor arcana cards                 |
 | `euchre-24`          | `createEuchreDeck()`              | 24 French-suited cards (9–A)                            |
-| `pinochle-48`        | `createPinochleDeck()`            | 48 cards (two 24-card packs; configurable with `decks`) |
+| `pinochle-48`        | `createPinochleDeck()`            | 48 cards (two of each; configurable with `copies`)      |
 
 Presets can be discovered and created through the registry:
 
@@ -233,7 +234,8 @@ deck.size; // 52
 ### Cloning and serialization
 
 - `card.clone()` creates an independent card; `{ preserveId: true, preserveOwner: true }` retains physical id and ownership.
-- `collection.clone()` / `deck.clone()` create independent collections/decks; `{ preserveId, preserveOwner }` controls retention of card ids and individual owners.
+- `collection.clone()` / `deck.clone()` create independent collections/decks; `{ preserveId, preserveOwner }` controls retention of card ids and individual owners. Admission rules are kept but not re-run.
+- If you extend `Card`, override `clone()` so collection and deck clones keep your subclass.
 - `toJSON()` emits plain card definition snapshots; ownership and callbacks are runtime state and are not serialized. Definition values should be JSON-serializable if you rely on `JSON.stringify`.
 
 ### Error handling
@@ -289,6 +291,19 @@ import {
   Deck,
   createStandardDeck,
 } from 'cards-utils';
+```
+
+Annotate cards and collections when you mix them with typed decks, because `new Card()` infers wide types from variables:
+
+```ts
+import { type FrenchCard, Card, CardCollection, createStandardDeck } from 'cards-utils';
+
+const ace: FrenchCard = new Card({ symbol: 'hearts', value: 'A' });
+const hand = new CardCollection<FrenchCard>();
+
+hand.add(ace);
+createStandardDeck().dealTo(hand, 4);
+hand.size; // 5
 ```
 
 ## License

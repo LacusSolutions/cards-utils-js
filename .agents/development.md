@@ -45,7 +45,7 @@ Use the existing tooling and project configuration. Unless a task explicitly ask
 
 - Prefix error messages with `cards-utils:`.
 - `TypeError` for invalid argument types/options/definitions and callback type errors.
-- `RangeError` for invalid numeric indexes, counts, cut positions, deck size/deck count, invalid variants, and random values outside `[0, 1)`.
+- `RangeError` for invalid numeric indexes, counts, cut positions, deck size/copies, invalid variants, and random values outside `[0, 1)`.
 - `Error` for domain conflicts: duplicate violations, same-instance duplicate, card belonging to another collection, transfer target rejection, deal preflight rejection, unknown preset, duplicate/unknown preset id.
 - Validate batches, transfers, deals, draws, and shuffle randomness before committing mutations to preserve atomic behavior.
 

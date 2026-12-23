@@ -22,6 +22,9 @@ Tests live under `tests/` with `.test.ts` suffix and are organized by domain mod
 - `tests/collection.test.ts` — construction/options, duplicate policies, validation, add/insert/remove/discard/clear, queries/iteration, ownership, transfers, shuffling/sorting/reversing/cutting/grouping, cloning, serialization, membership invariant.
 - `tests/deck.test.ts` — factory/initial construction, draw/peek, deal strategies/preflight/atomicity, dealTo, reset, clone/fromJSON, delegated collection operations.
 - `tests/presets.test.ts` — composition of every preset, variations, independence, customization, options/error paths, registry behavior and custom registration.
+- `tests/recovery.test.ts` — rollback after failed transfers, deals, draws, and ownership changes.
+- `tests/types.test.ts` — assignability and inference of the public types, enforced by `bun run type-check`.
+- `tests/bundle.test.ts` — smoke test of the UMD bundles; runs when `dist/` exists, as it does in CI.
 - `tests/exports.test.ts` — public entry-point surface, plain JavaScript usage, no default export.
 
 ## Better Specs Conventions
@@ -30,7 +33,7 @@ Tests live under `tests/` with `.test.ts` suffix and are organized by domain mod
 - Use `it` blocks that state the observable result (e.g., `it('draws the top card and removes it from the deck')`).
 - Group related specifications logically; keep each test independent, deterministic, and isolated.
 - Prefer behavior-oriented tests over implementation-detail assertions.
-- Assert exact values and outcomes where practical; avoid brittle assertions on internal field names.
+- Assert exact values and outcomes where practical; avoid internal field names except where a Proxy test must target an internal slot.
 
 Example structure:
 
@@ -64,7 +67,7 @@ describe('Card', () => {
 
 ## Coverage Expectations
 
-Aim for at least 90% function and line coverage of core domain logic as reported by Bun's built-in text reporter (`bun test --coverage --coverage-reporter=text`), with strong behavioral coverage across branches in tests. Bun's text report exposes function and line percentages rather than statement coverage, so use those reported metrics as the verifiable target. Current tests cover all core classes, presets, registry, entry point, rollback paths, and callback reentrancy guards.
+Aim for at least 90% function and line coverage of core domain logic as reported by Bun's built-in text reporter (`bun test --coverage --coverage-reporter=text`), with strong behavioral coverage across branches in tests. Bun's text report exposes function and line percentages rather than statement coverage, so use those reported metrics as the verifiable target. Current tests cover all core classes, presets, registry, entry point, the main rollback paths, and callback reentrancy guards.
 
 Coverage checklist for changes:
 

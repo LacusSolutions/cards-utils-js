@@ -77,9 +77,9 @@ Variant is required and explicit; Paulista and Mineiro share the same deck compo
 
 - French suits: `spades`, `hearts`, `diamonds`, `clubs`
 - Ranks: `A`, `10`, `K`, `Q`, `J`, `9`
-- One pack = 24 cards; `decks` option accepts `1` or `2` (default `2`).
-- Default **48 cards** (two packs); each definition appears twice as distinct card instances (no physical ids, so default `'reject-id'` accepts them).
-- Registry entry `pinochle-48` uses the default 48-card composition. Invalid `decks` value throws `RangeError`.
+- 24 distinct cards; the `copies` option accepts `1` or `2` (default `2`).
+- Default **48 cards**, the standard Pinochle deck; each definition appears twice as distinct card instances (no physical ids, so default `'reject-id'` accepts them).
+- Registry entry `pinochle-48` always has 48 cards. An invalid `copies` value throws `RangeError`.
 
 ## Registry Usage
 
