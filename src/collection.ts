@@ -604,11 +604,20 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         for (const card of cards) {
           this._assertCardCommutable(card);
 
-          if (!setCardAdmissionSequence(card, this._nextAdmissionSequence)) {
+          const admissionSequence = this._nextAdmissionSequence;
+
+          if (!setCardAdmissionSequence(card, admissionSequence)) {
             throw new TypeError('cards-utils: card admission sequence cannot be recorded');
           }
 
           this._assertCardCommutable(card);
+
+          if (captureCardAdmissionSequence(card) !== admissionSequence) {
+            throw new TypeError(
+              'cards-utils: card admission sequence changed during membership verification',
+            );
+          }
+
           this._nextAdmissionSequence += 1;
           attachCardToCollection(card, this);
           this._cards.push(card);
@@ -665,11 +674,20 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
           this._assertCardCommutable(card);
 
-          if (!setCardAdmissionSequence(card, this._nextAdmissionSequence)) {
+          const admissionSequence = this._nextAdmissionSequence;
+
+          if (!setCardAdmissionSequence(card, admissionSequence)) {
             throw new TypeError('cards-utils: card admission sequence cannot be recorded');
           }
 
           this._assertCardCommutable(card);
+
+          if (captureCardAdmissionSequence(card) !== admissionSequence) {
+            throw new TypeError(
+              'cards-utils: card admission sequence changed during membership verification',
+            );
+          }
+
           this._nextAdmissionSequence += 1;
           attachCardToCollection(card, this);
           this._cards.splice(index + cardIndex, 0, card);
@@ -1621,12 +1639,20 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
       const membership = this._readCardMembership(card);
 
-      if (membership.readable && membership.collection === (this as unknown as object)) {
-        try {
-          this._releaseCard(card);
-        } catch {
-          // Keep restoring the remaining cards.
-        }
+      if (!membership.readable || membership.collection !== (this as unknown as object)) {
+        continue;
+      }
+
+      try {
+        this._releaseCard(card);
+      } catch {
+        // Keep restoring the remaining cards.
+      }
+
+      const afterRelease = this._readCardMembership(card);
+
+      if (afterRelease.readable && afterRelease.collection === (this as unknown as object)) {
+        restoredCards.push(card);
       }
     }
 
@@ -1710,6 +1736,18 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         for (const entry of existingOwners) {
           this._restoreCardOwnerDirect(entry);
           this._restoreCardAdmission(entry);
+        }
+
+        for (const state of states) {
+          const membership = this._readCardMembership(state.card);
+
+          if (membership.readable && membership.collection === undefined) {
+            this._restoreCardOwnerDirect({
+              admission: null,
+              card: state.card,
+              owner: state.owner,
+            });
+          }
         }
 
         if (retainedCard) {

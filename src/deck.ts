@@ -876,7 +876,12 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       try {
         this._collection.addMany(nextCards);
       } catch (error) {
-        this._collection.clear();
+        try {
+          this._collection.clear();
+        } catch {
+          // Restoration retains any undetachable replacement card left in storage.
+        }
+
         restoreCollectionSnapshot(this._collection, previousCards, previousOwners);
         throw error;
       }

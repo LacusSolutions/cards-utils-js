@@ -593,6 +593,49 @@ describe('Deck', () => {
       expect(original.every((item): boolean => item.owner === owner)).toBe(true);
     });
 
+    it('restores previous cards and retains a frozen replacement when cleanup fails', () => {
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+      const replacement = card('clubs', '2');
+      const target = card('diamonds', '3');
+      let frozen = false;
+      const handler = {
+        get(obj: Card<string, string>, property: PropertyKey): unknown {
+          if (!frozen && property !== 'owner' && deck.has(replacement)) {
+            frozen = true;
+            Object.freeze(replacement);
+            throw new Error('replacement failed');
+          }
+
+          return (obj as unknown as Record<PropertyKey, unknown>)[property];
+        },
+      };
+      const proxyApi = (
+        globalThis as unknown as {
+          Proxy: {
+            revocable<T extends object>(target: T, handler: object): { proxy: T; revoke(): void };
+          };
+        }
+      ).Proxy;
+      const { proxy: secondReplacement } = proxyApi.revocable(target, handler);
+      const deck = new Deck<Card<string, string>, string>({
+        cards: [first, second],
+        owner: 'table',
+        factory: (): Array<Card<string, string>> => [replacement, secondReplacement],
+      });
+
+      expect(() => deck.reset()).toThrow('replacement failed');
+
+      const restored = deck.toArray();
+
+      expect(restored).toEqual([first, second, replacement]);
+      expect(restored.every((item): boolean => item.owner === 'table')).toBe(true);
+      expect(deck.has(replacement)).toBe(true);
+      expect(() => new CardCollection().add(replacement)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
     it('contains owner-setter reentrancy during reset restoration', () => {
       const first = card('hearts', 'A');
       const second = card('spades', 'K');

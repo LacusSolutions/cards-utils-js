@@ -637,6 +637,118 @@ describe('CardCollection', () => {
       }
     });
 
+    it('rejects batches when membership verification replaces the admission sequence', () => {
+      const admissionKey = '__cardsUtilsAdmissionSequence';
+      const membershipKey = '__cardsUtilsCollection';
+
+      for (const method of ['addMany', 'insertMany'] as const) {
+        const third = new CardCollection<Card<string, string>>();
+
+        third.addMany([card('clubs', '1'), card('diamonds', '2')]);
+
+        const target = card('hearts', '10');
+        let armed = true;
+        let phase = 0;
+        const proxyApi = (
+          globalThis as unknown as {
+            Proxy: new <T extends object>(target: T, handler: object) => T;
+          }
+        ).Proxy;
+        const handler = {
+          defineProperty(
+            obj: Card<string, string>,
+            property: PropertyKey,
+            descriptor: PropertyDescriptor,
+          ): boolean {
+            if (
+              armed
+              && phase === 0
+              && property === admissionKey
+              && typeof descriptor.value === 'number'
+            ) {
+              armed = false;
+              phase = 1;
+            }
+
+            Object.defineProperty(obj, property, descriptor);
+
+            return true;
+          },
+          get(obj: Card<string, string>, property: PropertyKey): unknown {
+            if (phase === 1 && property === membershipKey) {
+              phase = 2;
+              third.add(proxy);
+              third.remove(proxy);
+              phase = 0;
+            }
+
+            return (obj as unknown as Record<PropertyKey, unknown>)[property];
+          },
+        };
+        const proxy = new proxyApi(target, handler);
+        const collection = new CardCollection<Card<string, string>>({
+          duplicatePolicy: (existing, incoming): boolean =>
+            Number(existing.value) < Number(incoming.value),
+        });
+        const action = (): CardCollection<Card<string, string>> =>
+          method === 'addMany' ? collection.addMany([proxy]) : collection.insertMany(0, [proxy]);
+
+        expect(action).toThrow('admission sequence changed during membership verification');
+        expect(collection.size).toBe(0);
+        expect(third.size).toBe(2);
+        expect(() => new CardCollection().add(proxy)).not.toThrow();
+      }
+    });
+
+    it('reapplies incoming owners after restoring existing-card admission metadata', () => {
+      const admissionKey = '__cardsUtilsAdmissionSequence';
+
+      for (const method of ['addMany', 'insertMany'] as const) {
+        const collection = new CardCollection<Card<string, string>>({ owner: 'alice' });
+        const existingTarget = card('hearts', 'A');
+        const incoming = card('clubs', '2');
+        let armed = false;
+        const proxyApi = (
+          globalThis as unknown as {
+            Proxy: new <T extends object>(target: T, handler: object) => T;
+          }
+        ).Proxy;
+        const existing = new proxyApi(existingTarget, {
+          defineProperty(
+            obj: Card<string, string>,
+            property: PropertyKey,
+            descriptor: PropertyDescriptor,
+          ): boolean {
+            if (armed && property === admissionKey) {
+              armed = false;
+              incoming.clearOwner();
+            }
+
+            Object.defineProperty(obj, property, descriptor);
+
+            return true;
+          },
+        });
+
+        collection.add(existing);
+        incoming.assignOwner('carol');
+        incoming.assignOwner = (): Card<string, string> => {
+          armed = true;
+          throw new Error('owner failed');
+        };
+
+        const action = (): CardCollection<Card<string, string>> =>
+          method === 'addMany'
+            ? collection.addMany([incoming])
+            : collection.insertMany(0, [incoming]);
+
+        expect(action).toThrow('owner failed');
+        expect(collection.toArray()).toEqual([existing]);
+        expect(existing.owner).toBe('alice');
+        expect(incoming.owner).toBe('carol');
+      }
+    });
+
     it('does not erase admission sequences when snapshot capture is unreadable', () => {
       const admissionKey = '__cardsUtilsAdmissionSequence';
       const source = new CardCollection<Card<string, string>>({
