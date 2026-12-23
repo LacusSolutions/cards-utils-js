@@ -942,6 +942,12 @@ describe('Deck', () => {
       expect(dropped.get(1).owner).toBeUndefined();
     });
 
+    it('applies the validator passed to fromJSON', () => {
+      const data = new Deck({ cards: [new Card({ symbol: 'a', value: 1 })] }).toJSON();
+
+      expect(() => Deck.fromJSON(data, { validator: (): boolean => false })).toThrow('validator');
+    });
+
     it('round-trips through fromJSON and validates input', () => {
       const original = new Deck({
         cards: [

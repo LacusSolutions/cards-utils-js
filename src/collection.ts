@@ -7,7 +7,6 @@ import {
   captureCardAdmissionSequence,
   Card,
   type CardCloneOptions,
-  type CardData,
   detachCardFromCollection,
   getCardAdmissionSequence,
   getCardCollection,
@@ -18,6 +17,7 @@ import {
   setCardOwnerDirect,
 } from './card';
 import {
+  deepEqual,
   isFiniteNumber,
   isInteger,
   isNonEmptyString,
@@ -27,29 +27,36 @@ import {
 } from './utils';
 
 /**
+ * Two-card callback whose parameters are compared bivariantly, like array
+ * callbacks. This keeps `Deck<FrenchCard>` assignable to `Deck<AnyCard>`.
+ */
+type CardPairCallback<TCard extends AnyCard, TResult> = {
+  bivarianceHack(left: TCard, right: TCard): TResult;
+}['bivarianceHack'];
+
+/**
  * Policy controlling which duplicate cards a collection accepts.
  */
 export type DuplicatePolicy<TCard extends AnyCard = AnyCard> =
-  'allow' | 'reject-equivalent' | 'reject-id' | ((existing: TCard, incoming: TCard) => boolean);
+  'allow' | 'reject-equivalent' | 'reject-id' | CardPairCallback<TCard, boolean>;
 
 /**
  * Comparator used to order cards. Negative, zero, or positive like
  * `Array#sort`.
  */
-export type CardComparator<TCard extends AnyCard = AnyCard> = (left: TCard, right: TCard) => number;
+export type CardComparator<TCard extends AnyCard = AnyCard> = CardPairCallback<TCard, number>;
 
 /**
  * Predicate checking whether two cards share a logical definition.
  */
-export type CardEquivalence<TCard extends AnyCard = AnyCard> = (
-  left: TCard,
-  right: TCard,
-) => boolean;
+export type CardEquivalence<TCard extends AnyCard = AnyCard> = CardPairCallback<TCard, boolean>;
 
 /**
  * Predicate validating a card before it enters a collection.
  */
-export type CardValidator<TCard extends AnyCard = AnyCard> = (card: TCard) => boolean;
+export type CardValidator<TCard extends AnyCard = AnyCard> = {
+  bivarianceHack(card: TCard): boolean;
+}['bivarianceHack'];
 
 /**
  * Injectable random number source returning values in `[0, 1)`.
@@ -196,19 +203,19 @@ interface IncomingCardState<TCard extends AnyCard> {
  * for decks and can be used directly as a hand, pile, or zone.
  */
 export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
-  protected _cards: TCard[];
+  private _cards: TCard[];
 
-  protected _owner: TOwner | undefined;
+  private _owner: TOwner | undefined;
 
-  protected _duplicatePolicy: DuplicatePolicy<TCard>;
+  private _duplicatePolicy: DuplicatePolicy<TCard>;
 
-  protected _areEquivalent: CardEquivalence<TCard>;
+  private _areEquivalent: CardEquivalence<TCard>;
 
-  protected _comparator: CardComparator<TCard> | undefined;
+  private _comparator: CardComparator<TCard> | undefined;
 
-  protected _random: RandomSource;
+  private _random: RandomSource;
 
-  protected _validator: CardValidator<TCard> | undefined;
+  private _validator: CardValidator<TCard> | undefined;
 
   private _version: number;
 
@@ -363,15 +370,18 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   }
 
   /**
-   * Iterates over cards in order.
+   * Iterates over the cards present when the call starts, in order. The
+   * callback may safely add, remove, or transfer cards.
    *
    * @param callback Callback receiving each card and index.
    */
   public forEach(callback: CardCallback<TCard>): void {
     this._assertFunction(callback, 'callback');
 
-    for (let index = 0; index < this._cards.length; index += 1) {
-      callback(this._cards[index], index);
+    const cards = this._cards.slice();
+
+    for (let index = 0; index < cards.length; index += 1) {
+      callback(cards[index], index);
     }
   }
 
@@ -386,8 +396,10 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
     const results: TResult[] = [];
 
-    for (let index = 0; index < this._cards.length; index += 1) {
-      results.push(callback(this._cards[index], index));
+    const cards = this._cards.slice();
+
+    for (let index = 0; index < cards.length; index += 1) {
+      results.push(callback(cards[index], index));
     }
 
     return results;
@@ -404,8 +416,10 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
     const matches: TCard[] = [];
 
-    for (let index = 0; index < this._cards.length; index += 1) {
-      const card = this._cards[index];
+    const cards = this._cards.slice();
+
+    for (let index = 0; index < cards.length; index += 1) {
+      const card = cards[index];
 
       if (predicate(card, index)) {
         matches.push(card);
@@ -424,8 +438,10 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   public find(predicate: CardPredicate<TCard>): TCard | undefined {
     this._assertFunction(predicate, 'predicate');
 
-    for (let index = 0; index < this._cards.length; index += 1) {
-      const card = this._cards[index];
+    const cards = this._cards.slice();
+
+    for (let index = 0; index < cards.length; index += 1) {
+      const card = cards[index];
 
       if (predicate(card, index)) {
         return card;
@@ -484,8 +500,10 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   public some(predicate: CardPredicate<TCard>): boolean {
     this._assertFunction(predicate, 'predicate');
 
-    for (let index = 0; index < this._cards.length; index += 1) {
-      if (predicate(this._cards[index], index)) {
+    const cards = this._cards.slice();
+
+    for (let index = 0; index < cards.length; index += 1) {
+      if (predicate(cards[index], index)) {
         return true;
       }
     }
@@ -502,8 +520,10 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   public every(predicate: CardPredicate<TCard>): boolean {
     this._assertFunction(predicate, 'predicate');
 
-    for (let index = 0; index < this._cards.length; index += 1) {
-      if (!predicate(this._cards[index], index)) {
+    const cards = this._cards.slice();
+
+    for (let index = 0; index < cards.length; index += 1) {
+      if (!predicate(cards[index], index)) {
         return false;
       }
     }
@@ -730,36 +750,20 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    */
   public remove(card: TCard): TCard | undefined {
     this._assertUnlocked('remove');
-    this._locked = true;
 
-    try {
-      const index = this._cards.indexOf(card);
+    const index = this._cards.indexOf(card);
 
-      if (index === -1) {
-        return undefined;
-      }
-
-      const snapshot = this._cards.slice();
-      const owners = snapshot.map((storedCard): CardOwnerSnapshot<TCard> => ({
-        admission: requireCardAdmissionSequence(storedCard),
-        card: storedCard,
-        owner: storedCard.owner,
-      }));
-
-      try {
-        this._assertCardReleasable(card);
-        this._releaseCard(card);
-        this._cards.splice(index, 1);
-        this._touch();
-
-        return card;
-      } catch (error) {
-        this._restoreSnapshot(snapshot, owners);
-        throw error;
-      }
-    } finally {
-      this._locked = false;
+    if (index === -1) {
+      return undefined;
     }
+
+    return this._runRemovalTransaction('remove', () => {
+      this._releaseCard(card);
+      this._cards.splice(index, 1);
+      this._touch();
+
+      return card;
+    });
   }
 
   /**
@@ -902,6 +906,10 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       }
 
       for (const card of list) {
+        if (card.owner !== undefined) {
+          throw new TypeError('cards-utils: card ownership cannot be released');
+        }
+
         if (!canDetachCardFromCollection(card)) {
           throw new TypeError('cards-utils: card membership cannot be released');
         }
@@ -953,15 +961,13 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       );
     }
 
-    this._owner = owner;
+    return this._runOwnerTransaction('assignOwner', () => {
+      this._owner = owner;
 
-    for (const card of this._cards) {
-      this._claimCard(card);
-    }
-
-    this._touch();
-
-    return this;
+      for (const card of this._cards) {
+        this._claimCard(card);
+      }
+    });
   }
 
   /**
@@ -972,21 +978,19 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   public clearOwner(): this {
     this._assertUnlocked('clearOwner');
 
-    const previousOwner = this._owner;
+    return this._runOwnerTransaction('clearOwner', () => {
+      const previousOwner = this._owner;
 
-    this._owner = undefined;
+      this._owner = undefined;
 
-    if (previousOwner !== undefined) {
-      for (const card of this._cards) {
-        if (card.owner === previousOwner) {
-          card.clearOwner();
+      if (previousOwner !== undefined) {
+        for (const card of this._cards) {
+          if (card.owner === previousOwner) {
+            card.clearOwner();
+          }
         }
       }
-    }
-
-    this._touch();
-
-    return this;
+    });
   }
 
   /**
@@ -1096,7 +1100,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
   /**
    * Groups cards by a custom key while preserving first-seen group order and
-   * card order within each group.
+   * card order within each group. Keys are matched by identity (SameValueZero),
+   * so return a primitive when grouping by structured data.
    *
    * @param keySelector Function extracting a group key from each card.
    * @returns Groups with their keys.
@@ -1106,47 +1111,25 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   ): Array<CardGroup<TKey, TCard>> {
     this._assertFunction(keySelector, 'keySelector');
 
-    const groups: Array<CardGroup<TKey, TCard>> = [];
-
-    for (let index = 0; index < this._cards.length; index += 1) {
-      const card = this._cards[index];
-      const key = keySelector(card, index);
-      let group: CardGroup<TKey, TCard> | undefined;
-
-      for (const candidate of groups) {
-        if (sameValueZero(candidate.key, key)) {
-          group = candidate;
-          break;
-        }
-      }
-
-      if (group === undefined) {
-        group = { key, cards: [] };
-        groups.push(group);
-      }
-
-      group.cards.push(card);
-    }
-
-    return groups;
+    return this._groupCards(keySelector, sameValueZero);
   }
 
   /**
-   * Groups cards by their symbol.
+   * Groups cards by their symbol. Structured symbols are matched by content.
    *
    * @returns Groups keyed by symbol.
    */
   public groupBySymbol(): Array<CardGroup<TCard['symbol'], TCard>> {
-    return this.groupBy((card) => card.symbol as TCard['symbol']);
+    return this._groupCards((card) => card.symbol as TCard['symbol'], deepEqual);
   }
 
   /**
-   * Groups cards by their value.
+   * Groups cards by their value. Structured values are matched by content.
    *
    * @returns Groups keyed by value.
    */
   public groupByValue(): Array<CardGroup<TCard['value'], TCard>> {
-    return this.groupBy((card) => card.value as TCard['value']);
+    return this._groupCards((card) => card.value as TCard['value'], deepEqual);
   }
 
   /**
@@ -1198,12 +1181,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
     try {
       const previousCards = this._cards.slice();
-      const previousOwners = previousCards.map((card): CardOwnerSnapshot<TCard> => ({
-        admission: requireCardAdmissionSequence(card),
-        card,
-        owner: card.owner,
-      }));
-
+      const previousOwners = captureCardOwnerSnapshots(previousCards);
       let receiverStarted = false;
       let targetSnapshot: BuiltInCollectionSnapshot<TCard> | undefined;
 
@@ -1241,6 +1219,10 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
           restoreBuiltInCollectionOwner(targetSnapshot);
         }
 
+        // Receiver cleanup may only now have released a card that the first pass
+        // could not reclaim.
+        restoreMissingCards(this, previousCards, previousOwners);
+
         reconcileCardOwnerSnapshots(previousOwners, this);
 
         if (targetSnapshot !== undefined) {
@@ -1259,7 +1241,9 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
   /**
    * Creates an independent copy of this collection with cloned cards and the
-   * same configuration.
+   * same configuration. Admission rules are kept but not re-run. Cards are
+   * copied with `card.clone()`, so `Card` subclasses must override it to be
+   * preserved.
    *
    * @param options Clone options.
    * @returns A new collection.
@@ -1283,20 +1267,19 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       clonedCards.push(card.clone(cardCloneOptions) as unknown as TCard);
     }
 
-    const collectionOptions: CardCollectionOptions<TCard, TOwner> = {
+    const clone = new CardCollection<TCard, TOwner>({
       cards: clonedCards,
-      duplicatePolicy: this._duplicatePolicy,
+      duplicatePolicy: 'allow',
       areEquivalent: this._areEquivalent,
       comparator: this._comparator,
+      owner: preserveOwner ? this._owner : undefined,
       random: this._random,
-      validator: this._validator,
-    };
+    });
 
-    if (preserveOwner && this._owner !== undefined) {
-      collectionOptions.owner = this._owner;
-    }
-
-    const clone = new CardCollection<TCard, TOwner>(collectionOptions);
+    // The cards were already admitted here, so the copy adopts the admission rules
+    // without re-running them.
+    clone._duplicatePolicy = this._duplicatePolicy;
+    clone._validator = this._validator;
 
     if (preserveOwner) {
       for (let index = 0; index < clonedCards.length; index += 1) {
@@ -1312,14 +1295,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    *
    * @returns Array of serializable card snapshots.
    */
-  public toJSON(): Array<CardData<unknown, unknown, Record<string, unknown>>> {
-    const snapshots: Array<CardData<unknown, unknown, Record<string, unknown>>> = [];
-
-    for (const card of this._cards) {
-      snapshots.push(card.toJSON() as CardData<unknown, unknown, Record<string, unknown>>);
-    }
-
-    return snapshots;
+  public toJSON(): Array<ReturnType<TCard['toJSON']>> {
+    return this._cards.map((card) => card.toJSON() as ReturnType<TCard['toJSON']>);
   }
 
   /**
@@ -1328,7 +1305,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @param index Index to validate.
    * @param allowEnd Whether `size` is a valid insertion index.
    */
-  protected _assertIndex(index: number, allowEnd: boolean): void {
+  private _assertIndex(index: number, allowEnd: boolean): void {
     if (!isInteger(index)) {
       throw new RangeError('cards-utils: index must be an integer');
     }
@@ -1345,7 +1322,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    *
    * @param card Card to claim.
    */
-  protected _claimCard(card: TCard): void {
+  private _claimCard(card: TCard): void {
     if (this._owner === undefined) {
       return;
     }
@@ -1360,7 +1337,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    *
    * @param card Card to release.
    */
-  protected _assertCardReleasable(card: TCard): void {
+  private _assertCardReleasable(card: TCard): void {
     if (this._owner !== undefined && card.owner === this._owner && !canAssignCardOwner(card)) {
       throw new TypeError('cards-utils: card ownership cannot be released');
     }
@@ -1370,7 +1347,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     }
   }
 
-  protected _releaseCard(card: TCard): void {
+  private _releaseCard(card: TCard): void {
     this._assertCardReleasable(card);
 
     if (this._owner !== undefined && card.owner === this._owner) {
@@ -1388,7 +1365,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @param against Cards to compare against.
    * @returns Conflicting card, or `undefined`.
    */
-  protected _findDuplicate(card: TCard, against: readonly TCard[]): TCard | undefined {
+  private _findDuplicate(card: TCard, against: readonly TCard[]): TCard | undefined {
     if (this._duplicatePolicy === 'allow') {
       return undefined;
     }
@@ -1426,6 +1403,43 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     }
 
     return undefined;
+  }
+
+  /**
+   * Groups cards using a key matcher.
+   *
+   * @param keySelector Function extracting a group key from each card.
+   * @param matches Predicate deciding whether two keys share a group.
+   * @returns Groups with their keys.
+   */
+  private _groupCards<TKey>(
+    keySelector: (card: TCard, index: number) => TKey,
+    matches: (left: unknown, right: unknown) => boolean,
+  ): Array<CardGroup<TKey, TCard>> {
+    const groups: Array<CardGroup<TKey, TCard>> = [];
+    const cards = this._cards.slice();
+
+    for (let index = 0; index < cards.length; index += 1) {
+      const card = cards[index];
+      const key = keySelector(card, index);
+      let group: CardGroup<TKey, TCard> | undefined;
+
+      for (const candidate of groups) {
+        if (matches(candidate.key, key)) {
+          group = candidate;
+          break;
+        }
+      }
+
+      if (group === undefined) {
+        group = { key, cards: [] };
+        groups.push(group);
+      }
+
+      group.cards.push(card);
+    }
+
+    return groups;
   }
 
   /**
@@ -1561,11 +1575,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
     try {
       const snapshot = this._cards.slice();
-      const owners = snapshot.map((card): CardOwnerSnapshot<TCard> => ({
-        admission: requireCardAdmissionSequence(card),
-        card,
-        owner: card.owner,
-      }));
+      const owners = captureCardOwnerSnapshots(snapshot);
 
       try {
         return action();
@@ -1576,6 +1586,30 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     } finally {
       this._locked = false;
     }
+  }
+
+  /**
+   * Runs a collection ownership change and restores the previous collection and
+   * card owners if a card rejects it.
+   *
+   * @param operation Operation name for lock errors.
+   * @param action Ownership change.
+   * @returns This collection for chaining.
+   */
+  private _runOwnerTransaction(operation: string, action: () => void): this {
+    const previousOwner = this._owner;
+
+    return this._runRemovalTransaction(operation, () => {
+      try {
+        action();
+        this._touch();
+
+        return this;
+      } catch (error) {
+        this._owner = previousOwner;
+        throw error;
+      }
+    });
   }
 
   /**
@@ -1647,6 +1681,10 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     }
 
     for (const card of cards) {
+      if (this._owner !== undefined && card.owner === this._owner) {
+        throw new TypeError('cards-utils: card ownership cannot be released');
+      }
+
       if (!canDetachCardFromCollection(card)) {
         throw new TypeError('cards-utils: card membership cannot be released');
       }
@@ -1665,6 +1703,28 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    * @param owners Saved ownership entries for moved cards.
    */
   private _restoreSnapshot(
+    snapshot: readonly TCard[],
+    owners: ReadonlyArray<CardOwnerSnapshot<TCard>>,
+  ): void {
+    const wasLocked = this._locked;
+
+    this._locked = true;
+
+    try {
+      this._restoreSnapshotLocked(snapshot, owners);
+    } finally {
+      this._locked = wasLocked;
+    }
+  }
+
+  /**
+   * Restores a collection snapshot while the lock rejects reentrant mutations
+   * from ownership callbacks.
+   *
+   * @param snapshot Cards in their original order.
+   * @param owners Saved ownership entries for moved cards.
+   */
+  private _restoreSnapshotLocked(
     snapshot: readonly TCard[],
     owners: ReadonlyArray<CardOwnerSnapshot<TCard>>,
   ): void {
@@ -1749,8 +1809,13 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         try {
           attachCardToCollection(entry.card, this);
         } catch {
-          this._pruneRestoredCard(restoredCards, entry.card);
-          continue;
+          const attempted = this._readCardMembership(entry.card);
+
+          // The write can succeed before its verification read fails.
+          if (!attempted.readable || attempted.collection !== (this as unknown as object)) {
+            this._pruneRestoredCard(restoredCards, entry.card);
+            continue;
+          }
         }
       }
 
@@ -1803,17 +1868,23 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     try {
       const previousCards = this._cards.slice();
       const previousNextAdmissionSequence = this._nextAdmissionSequence;
-      const existingOwners = previousCards.map((card): CardOwnerSnapshot<TCard> => ({
-        admission: requireCardAdmissionSequence(card),
-        card,
-        owner: card.owner,
-      }));
-      const states = cards.map((card): IncomingCardState<TCard> => ({
-        admission: requireCardAdmissionSequence(card),
-        card,
-        collection: getCardCollection(card),
-        owner: card.owner,
-      }));
+      const existingOwners = captureCardOwnerSnapshots(previousCards);
+      const states: Array<IncomingCardState<TCard>> = [];
+
+      try {
+        for (const card of cards) {
+          states.push({
+            admission: requireCardAdmissionSequence(card),
+            card,
+            collection: getCardCollection(card),
+            owner: card.owner,
+          });
+        }
+      } catch (error) {
+        reconcileCardOwnerSnapshots(existingOwners, this);
+        reconcileCardOwnerSnapshots(states, this);
+        throw error;
+      }
 
       for (const card of cards) {
         this._assertCardCommutable(card);
@@ -1825,7 +1896,11 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
           this._assertCardCommutable(card);
         }
 
-        this._assertBatchDuplicateInvariant(previousCards, cards);
+        this._assertBatchDuplicateInvariant(
+          previousCards,
+          cards,
+          existingOwners.some((entry): boolean => !sameValue(entry.card.owner, entry.owner)),
+        );
 
         for (const card of cards) {
           this._assertCardCommutable(card);
@@ -1990,10 +2065,13 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    *
    * @param existingCards Cards already stored before the batch.
    * @param incomingCards Incoming cards in admission order.
+   * @param recheckExisting Whether a callback changed a stored card's owner, so
+   *   stored cards must also be compared with each other.
    */
   private _assertBatchDuplicateInvariant(
     existingCards: readonly TCard[],
     incomingCards: readonly TCard[],
+    recheckExisting: boolean,
   ): void {
     if (this._duplicatePolicy === 'allow') {
       return;
@@ -2040,7 +2118,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     const earlier: TCard[] = [];
 
     for (const entry of orderedExisting) {
-      if (this._findDuplicate(entry.card, earlier) !== undefined) {
+      if (recheckExisting && this._findDuplicate(entry.card, earlier) !== undefined) {
         throw new Error('cards-utils: card violates the collection duplicate policy');
       }
 
@@ -2172,7 +2250,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
    */
   private _assertUnlocked(operation: string): void {
     if (this._locked) {
-      throw new Error(`cards-utils: collection is locked during transfer commit (${operation})`);
+      throw new Error(`cards-utils: collection is locked by another operation (${operation})`);
     }
   }
 
@@ -2428,7 +2506,7 @@ export function createBuiltInCollectionSnapshot<TCard extends AnyCard>(
   collection: CardCollection<TCard, unknown>,
 ): BuiltInCollectionSnapshot<TCard> {
   return {
-    cards: collection.toArray(),
+    cards: readStoredCards(collection),
     collection,
     collectionOwner: collection.owner,
     owners: [],
@@ -2444,12 +2522,66 @@ export function createBuiltInCollectionSnapshot<TCard extends AnyCard>(
 export function captureBuiltInCollectionOwners<TCard extends AnyCard>(
   snapshot: BuiltInCollectionSnapshot<TCard>,
 ): void {
-  for (const card of snapshot.cards) {
-    snapshot.owners.push({
-      admission: requireCardAdmissionSequence(card),
-      card,
-      owner: card.owner,
-    });
+  captureCardOwnerSnapshots(snapshot.cards, snapshot.owners);
+}
+
+/**
+ * Internal helper capturing card owner/admission state. If reading a later card
+ * throws, owners already captured are restored before rethrowing.
+ *
+ * @param cards Cards to capture.
+ * @param entries Array receiving the entries.
+ * @returns The entries array.
+ */
+export function captureCardOwnerSnapshots<TCard extends AnyCard>(
+  cards: readonly TCard[],
+  entries: Array<CardOwnerSnapshot<TCard>> = [],
+): Array<CardOwnerSnapshot<TCard>> {
+  try {
+    for (const card of cards) {
+      entries.push({
+        admission: requireCardAdmissionSequence(card),
+        card,
+        owner: card.owner,
+      });
+    }
+  } catch (error) {
+    reconcileCardOwnerSnapshots(entries);
+    throw error;
+  }
+
+  return entries;
+}
+
+/**
+ * Reads stored cards without calling the overridable `toArray()`.
+ *
+ * @param collection Built-in collection.
+ * @returns Copy of the stored cards.
+ */
+function readStoredCards<TCard extends AnyCard>(
+  collection: CardCollection<TCard, unknown>,
+): TCard[] {
+  return (collection as unknown as { _cards: TCard[] })._cards.slice();
+}
+
+/**
+ * Internal helper repeating source restoration when the first pass could not
+ * reclaim every card.
+ *
+ * @param collection Source collection.
+ * @param cards Cards in their original order.
+ * @param owners Saved owner entries.
+ */
+export function restoreMissingCards<TCard extends AnyCard, TOwner>(
+  collection: CardCollection<TCard, TOwner>,
+  cards: readonly TCard[],
+  owners: ReadonlyArray<CardOwnerSnapshot<TCard>>,
+): void {
+  const stored = readStoredCards(collection as unknown as CardCollection<TCard, unknown>);
+
+  if (cards.some((card): boolean => stored.indexOf(card) === -1)) {
+    restoreCollectionSnapshot(collection, cards, owners);
   }
 }
 
@@ -2468,7 +2600,8 @@ function restoreCollectionOwnerDirect<TCard extends AnyCard, TOwner>(
 
 /**
  * Internal helper restoring a built-in collection snapshot while preserving
- * unrelated cards that arrived through separate successful operations.
+ * separate successful operations: cards that arrived stay, and cards that moved
+ * to another collection are not taken back.
  *
  * @param snapshot Built-in collection snapshot.
  * @param incomingCards Cards whose removal belongs to the failed operation.
@@ -2477,14 +2610,47 @@ export function restoreBuiltInCollectionSnapshot<TCard extends AnyCard>(
   snapshot: BuiltInCollectionSnapshot<TCard>,
   incomingCards: readonly TCard[] = [],
 ): void {
-  const currentCards = snapshot.collection.toArray();
-  const extraCards = currentCards.filter(
+  const { collection, collectionOwner } = snapshot;
+  const interimOwner = collection.owner;
+  const extraCards = readStoredCards(collection).filter(
     (card): boolean => snapshot.cards.indexOf(card) === -1 && incomingCards.indexOf(card) === -1,
   );
-  const restoredCards =
-    extraCards.length === 0 ? snapshot.cards : snapshot.cards.concat(extraCards);
+  const residents = snapshot.cards.filter((card): boolean => !isHeldElsewhere(card, collection));
 
-  restoreCollectionSnapshot(snapshot.collection, restoredCards, snapshot.owners);
+  restoreCollectionSnapshot(
+    collection,
+    residents.concat(extraCards),
+    snapshot.owners.filter((entry): boolean => residents.indexOf(entry.card) !== -1),
+  );
+
+  if (interimOwner !== undefined && !sameValue(interimOwner, collectionOwner)) {
+    // Cards admitted under an owner that is being rolled back follow the
+    // collection back to its previous owner.
+    reconcileCardOwnerSnapshots(
+      extraCards
+        .filter((card): boolean => sameValue(readOwner(card), interimOwner))
+        .map((card): { card: TCard; owner: unknown } => ({ card, owner: collectionOwner })),
+      collection,
+    );
+  }
+}
+
+function isHeldElsewhere(card: AnyCard, collection: object): boolean {
+  try {
+    const holder = getCardCollection(card);
+
+    return holder !== undefined && holder !== collection;
+  } catch {
+    return false;
+  }
+}
+
+function readOwner(card: AnyCard): unknown {
+  try {
+    return card.owner;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -2508,7 +2674,7 @@ export function restoreBuiltInCollectionOwner<TCard extends AnyCard>(
  *   reconciled.
  */
 export function reconcileCardOwnerSnapshots<TCard extends AnyCard>(
-  entries: ReadonlyArray<CardOwnerSnapshot<TCard>>,
+  entries: ReadonlyArray<Pick<CardOwnerSnapshot<TCard>, 'card' | 'owner'>>,
   collection?: object,
 ): void {
   for (const entry of entries) {

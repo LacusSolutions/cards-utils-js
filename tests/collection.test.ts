@@ -7,6 +7,7 @@ import {
   type CardReceiver,
   DEFAULT_DUPLICATE_POLICY,
 } from '../src/collection';
+import { Deck } from '../src/deck';
 
 function card(symbol: string, value: string, id?: string): Card<string, string> {
   return new Card<string, string>({ symbol, value, id });
@@ -142,6 +143,40 @@ describe('CardCollection', () => {
       expect(collection.canAdd(card('spades', 'A'))).toBe(false);
       expect(collection.canAdd(card('spades', 'K'))).toBe(true);
       expect(() => collection.add(card('spades', 'A'))).toThrow(Error);
+    });
+
+    it('compares only the incoming card when adding cards one at a time', () => {
+      let comparisons = 0;
+      const collection = new CardCollection<Card<string, string>>({
+        duplicatePolicy: (): boolean => {
+          comparisons += 1;
+
+          return false;
+        },
+      });
+
+      for (let index = 0; index < 50; index += 1) {
+        collection.add(card('hearts', String(index)));
+      }
+
+      // Preflight and commit each compare the card with every stored card once.
+      expect(comparisons).toBe(50 * 49);
+    });
+
+    it('passes the stored card first to the equivalence predicate', () => {
+      const pairs: string[] = [];
+      const collection = new CardCollection<Card<string, string>>({
+        cards: [card('hearts', 'stored')],
+        duplicatePolicy: 'reject-equivalent',
+        areEquivalent: (existing, incoming): boolean => {
+          pairs.push(`${existing.value}:${incoming.value}`);
+
+          return false;
+        },
+      });
+
+      collection.canAdd(card('hearts', 'incoming'));
+      expect(pairs).toEqual(['stored:incoming']);
     });
 
     it('supports custom equivalence for reject-equivalent', () => {
@@ -1543,6 +1578,42 @@ describe('CardCollection', () => {
       expect(visited).toEqual(['0:A', '1:K', '2:2']);
     });
 
+    it('visits the cards present at the start when a callback mutates the collection', () => {
+      const growing = new CardCollection({ cards: makeThree() });
+      let visits = 0;
+
+      growing.forEach((item) => {
+        visits += 1;
+
+        if (visits <= 10) {
+          growing.add(item.clone());
+        }
+      });
+
+      expect(visits).toBe(3);
+      expect(growing.size).toBe(6);
+
+      const pile = new CardCollection<Card<string, string>>();
+      const moveAll: Array<(hand: CardCollection<Card<string, string>>) => unknown> = [
+        (hand): unknown => hand.forEach((item) => hand.transferTo(pile, item)),
+        (hand): unknown => hand.map((item) => hand.transferTo(pile, item)),
+        (hand): unknown => hand.filter((item) => hand.transferTo(pile, item).length > 0),
+        (hand): unknown => hand.every((item) => hand.transferTo(pile, item).length > 0),
+        (hand): unknown => hand.some((item) => hand.transferTo(pile, item).length === 0),
+        (hand): unknown => hand.find((item) => hand.transferTo(pile, item).length === 0),
+        (hand): unknown => hand.groupBy((item) => hand.transferTo(pile, item).length),
+      ];
+
+      for (const move of moveAll) {
+        const hand = new CardCollection({ cards: makeThree() });
+
+        move(hand);
+        expect(hand.isEmpty).toBe(true);
+      }
+
+      expect(pile.size).toBe(3 * moveAll.length);
+    });
+
     it('rejects non-function callbacks and invalid ids', () => {
       const collection = new CardCollection({ cards: makeThree() });
 
@@ -1586,6 +1657,29 @@ describe('CardCollection', () => {
       expect(first.toArray().map((item) => item.value)).toEqual(
         second.toArray().map((item) => item.value),
       );
+    });
+
+    it('reaches every permutation from the matching random values', () => {
+      const orders: string[] = [];
+
+      for (const second of [0, 1]) {
+        for (const third of [0, 1, 2]) {
+          const randoms = [(second + 0.5) / 2, (third + 0.5) / 3];
+          const collection = new CardCollection({
+            cards: makeThree(),
+            random: (): number => randoms.shift() as number,
+          });
+
+          orders.push(
+            collection
+              .shuffle()
+              .map((item) => item.value)
+              .join(),
+          );
+        }
+      }
+
+      expect(orders.sort()).toEqual(['2,A,K', '2,K,A', 'A,2,K', 'A,K,2', 'K,2,A', 'K,A,2']);
     });
 
     it('handles empty and single-card shuffles and validates random values', () => {
@@ -1732,6 +1826,21 @@ describe('CardCollection', () => {
         }).length,
       ).toBe(2);
       expect(() => collection.groupBy('nope' as unknown as () => string)).toThrow(TypeError);
+    });
+  });
+
+  describe('when grouping structured definitions', () => {
+    it('matches equal structured symbols and values by content', () => {
+      const cards = [1, 2, 1].map(
+        (attack) => new Card({ symbol: { kind: 'creature' }, value: { attack } }),
+      );
+      const collection = new CardCollection({ cards });
+
+      expect(collection.groupByValue()).toEqual([
+        { key: { attack: 1 }, cards: [cards[0], cards[2]] },
+        { key: { attack: 2 }, cards: [cards[1]] },
+      ]);
+      expect(collection.groupBySymbol().length).toBe(1);
     });
   });
 
@@ -2879,6 +2988,27 @@ describe('CardCollection', () => {
 
       expect(unownedClone.owner).toBeUndefined();
       expect(unownedClone.get(0).owner).toBe('carol');
+    });
+
+    it('keeps admission rules without re-running them on cloned cards', () => {
+      let accepting = true;
+      const collection = new CardCollection<Card<string, string>>({
+        cards: makeThree(),
+        random: seededRandom(3),
+        validator: (): boolean => accepting,
+      });
+
+      accepting = false;
+
+      const clone = collection.clone();
+
+      expect(clone.size).toBe(3);
+      expect(clone.random).toBe(collection.random);
+      expect(() => clone.add(card('clubs', '9'))).toThrow('validator');
+
+      const deck = new Deck({ cards: makeThree(), duplicatePolicy: 'reject-equivalent' });
+
+      expect(() => deck.clone().add(deck.get(0).clone())).toThrow('duplicate policy');
     });
 
     it('can preserve ids and owners when cloning', () => {

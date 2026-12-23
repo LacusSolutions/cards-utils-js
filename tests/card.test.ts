@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { runInNewContext } from 'node:vm';
 
 import { Card } from '../src/card';
 
@@ -80,6 +81,36 @@ describe('Card', () => {
 
       expect(card.symbol).toBe('red');
       expect(card.value).toBe(11);
+    });
+
+    it('returns undefined for attributes inherited from Object.prototype', () => {
+      const card = new Card({ symbol: 'a', value: 1 });
+
+      expect(card.hasAttribute('constructor')).toBe(false);
+      expect(card.getAttribute('constructor')).toBeUndefined();
+    });
+
+    it('copies plain objects created in another realm', () => {
+      const data = runInNewContext('({ symbol: "a", value: { x: 1 }, attributes: { y: 2 } })') as {
+        attributes: { y: number };
+        symbol: string;
+        value: { x: number };
+      };
+      const card = new Card(data);
+
+      data.value.x = 9;
+      data.attributes.y = 9;
+      expect(card.value.x).toBe(1);
+      expect(card.getAttribute('y')).toBe(2);
+    });
+
+    it('rejects circular data but accepts repeated references', () => {
+      const circular: { self?: unknown } = {};
+      const shared = { x: 1 };
+
+      circular.self = [circular];
+      expect(() => new Card({ symbol: 'a', value: circular })).toThrow('circular references');
+      expect(new Card({ symbol: 'a', value: [shared, shared] }).value).toEqual([shared, shared]);
     });
 
     it('rejects invalid definitions', () => {

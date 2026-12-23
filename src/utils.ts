@@ -28,7 +28,12 @@ export function isPlainObject(value: unknown): value is PlainObject {
 
   const prototype = Object.getPrototypeOf(value);
 
-  return prototype === Object.prototype || prototype === null;
+  return (
+    prototype === null
+    || prototype === Object.prototype
+    // `Object.prototype` of another realm, such as an iframe or a `vm` context.
+    || (Object.getPrototypeOf(prototype) === null && hasOwn(prototype, 'isPrototypeOf'))
+  );
 }
 
 /**
@@ -136,16 +141,22 @@ function readProperty(object: object, key: PropertyKey): unknown {
  * themselves) are kept by reference because they cannot be safely cloned.
  *
  * @param value Value to clone.
+ * @param ancestors Containers currently being cloned, used to detect cycles.
  * @returns An independent copy of the value.
  */
-export function cloneValue<T>(value: T): T {
+export function cloneValue<T>(value: T, ancestors: readonly unknown[] = []): T {
+  if (ancestors.indexOf(value) !== -1) {
+    throw new TypeError('cards-utils: card data must not contain circular references');
+  }
+
   if (Array.isArray(value)) {
     const copy: unknown[] = [];
 
     const items = value as unknown[];
+    const path = ancestors.concat([value]);
 
     for (const item of items) {
-      copy.push(cloneValue(item));
+      copy.push(cloneValue(item, path));
     }
 
     return copy as unknown as T;
@@ -158,9 +169,10 @@ export function cloneValue<T>(value: T): T {
   if (isPlainObject(value)) {
     const copy: PlainObject = Object.getPrototypeOf(value) === null ? Object.create(null) : {};
     const keys = getEnumerableOwnKeys(value);
+    const path = ancestors.concat([value]);
 
     for (const key of keys) {
-      defineOwnDataProperty(copy, key, cloneValue(readProperty(value, key)));
+      defineOwnDataProperty(copy, key, cloneValue(readProperty(value, key), path));
     }
 
     return copy as unknown as T;

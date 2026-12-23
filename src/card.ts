@@ -46,10 +46,10 @@ export interface CardData<
  * Structural view of a card accepted by equality checks.
  */
 export interface CardLike {
-  readonly attributes?: object;
-  readonly category?: string;
-  readonly id?: string;
-  readonly name?: string;
+  readonly attributes?: object | undefined;
+  readonly category?: string | undefined;
+  readonly id?: string | undefined;
+  readonly name?: string | undefined;
   readonly symbol: unknown;
   readonly value: unknown;
 }
@@ -189,9 +189,14 @@ export class Card<
    * Reads a single custom attribute.
    *
    * @param key Attribute key.
-   * @returns A defensive copy of the attribute value.
+   * @returns A defensive copy of the attribute value, or `undefined` when the
+   *   card does not define it.
    */
   public getAttribute<K extends keyof TAttributes>(key: K): TAttributes[K] {
+    if (!hasOwn(this._attributes, key)) {
+      return undefined as TAttributes[K];
+    }
+
     return cloneValue(this._attributes[key]);
   }
 
@@ -289,7 +294,9 @@ export class Card<
   }
 
   /**
-   * Creates an independent copy of the card.
+   * Creates an independent copy of the card. The copy is a plain `Card`;
+   * subclasses must override this method to preserve their own type, which
+   * collection and deck clones then use.
    *
    * @param options Clone options.
    * @returns A new card instance with the same definition.

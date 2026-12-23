@@ -1,13 +1,8 @@
-import {
-  type AnyCard,
-  Card,
-  type CardData,
-  requireCardAdmissionSequence,
-  setCardOwner,
-} from './card';
+import { type AnyCard, Card, type CardData } from './card';
 import {
   type BuiltInCollectionSnapshot,
   captureBuiltInCollectionOwners,
+  captureCardOwnerSnapshots,
   type CardCallback,
   CardCollection,
   type CardCollectionOptions,
@@ -28,6 +23,7 @@ import {
   restoreBuiltInCollectionOwner,
   restoreBuiltInCollectionSnapshot,
   restoreCollectionSnapshot,
+  restoreMissingCards,
 } from './collection';
 import { isInteger, isObject } from './utils';
 
@@ -67,7 +63,7 @@ export type DealStrategy = 'block' | 'round-robin';
  * `CardCollection` through composition rather than inheritance.
  */
 export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
-  private readonly _collection: CardCollection<TCard, TOwner>;
+  private _collection: CardCollection<TCard, TOwner>;
 
   private readonly _factory: (() => readonly TCard[]) | undefined;
 
@@ -124,8 +120,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
     Object.defineProperty(this, INTERNAL_COLLECTION_SLOT, {
       configurable: false,
       enumerable: false,
-      value: this._collection,
-      writable: false,
+      get: (): CardCollection<TCard, TOwner> => this._collection,
     });
   }
 
@@ -606,7 +601,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    *
    * @returns Array of serializable card snapshots.
    */
-  public toJSON(): Array<CardData<unknown, unknown, Record<string, unknown>>> {
+  public toJSON(): Array<ReturnType<TCard['toJSON']>> {
     return this._collection.toJSON();
   }
 
@@ -652,13 +647,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       );
     }
 
-    const drawn: TCard[] = [];
-
-    for (let index = 0; index < count; index += 1) {
-      drawn.push(this._collection.removeAt(0));
-    }
-
-    return drawn;
+    return this._collection.removeWhere((_card, index): boolean => index < count);
   }
 
   /**
@@ -786,13 +775,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       let recipientStarted = false;
 
       try {
-        for (const card of previousCards) {
-          previousOwners.push({
-            admission: requireCardAdmissionSequence(card),
-            card,
-            owner: card.owner,
-          });
-        }
+        captureCardOwnerSnapshots(previousCards, previousOwners);
 
         for (const recipient of recipients) {
           const collection = getBuiltInCollection<TCard>(recipient);
@@ -857,10 +840,18 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
           const snapshot = recipientSnapshots[index];
 
           if (snapshot !== undefined) {
-            restoreBuiltInCollectionSnapshot(snapshot, hands[index] ?? []);
-            restoreBuiltInCollectionOwner(snapshot);
+            try {
+              restoreBuiltInCollectionSnapshot(snapshot, hands[index] ?? []);
+              restoreBuiltInCollectionOwner(snapshot);
+            } catch {
+              // Keep restoring the remaining recipients and the original error.
+            }
           }
         }
+
+        // Recipient cleanup may only now have released a card that the first pass
+        // could not reclaim.
+        restoreMissingCards(this._collection, previousCards, previousOwners);
 
         reconcileCardOwnerSnapshots(previousOwners, this._collection);
 
@@ -920,20 +911,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
 
       const nextCards = generated as TCard[];
       const previousCards = this._collection.toArray();
-      const previousOwners: Array<CardOwnerSnapshot<TCard>> = [];
-
-      try {
-        for (const card of previousCards) {
-          previousOwners.push({
-            admission: requireCardAdmissionSequence(card),
-            card,
-            owner: card.owner,
-          });
-        }
-      } catch (error) {
-        restoreCollectionSnapshot(this._collection, previousCards, previousOwners);
-        throw error;
-      }
+      const previousOwners = captureCardOwnerSnapshots(previousCards);
 
       this._collection.clear();
 
@@ -958,7 +936,9 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
 
   /**
    * Creates an independent copy of the deck with cloned cards and the same
-   * configuration.
+   * configuration. Admission rules are kept but not re-run. Cards are copied
+   * with `card.clone()`, so `Card` subclasses must override it to be
+   * preserved.
    *
    * @param options Clone options.
    * @returns A new deck.
@@ -968,43 +948,9 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       throw new TypeError('cards-utils: clone options must be an object');
     }
 
-    const preserveId = options.preserveId === true;
-    const preserveOwner = options.preserveOwner === true;
-    const clonedCards: TCard[] = [];
-    const cardOwners: unknown[] = [];
-    const currentCards = this._collection.toArray();
+    const clone = new Deck<TCard, TOwner>({ cards: [], factory: this._factory });
 
-    for (const card of currentCards) {
-      cardOwners.push(card.owner);
-      clonedCards.push(
-        card.clone({
-          preserveId,
-          preserveOwner: false,
-        }) as unknown as TCard,
-      );
-    }
-
-    const deckOptions: DeckOptions<TCard, TOwner> = {
-      cards: clonedCards,
-      duplicatePolicy: this._collection.duplicatePolicy,
-      areEquivalent: this._collection.areEquivalent,
-      comparator: this._collection.comparator,
-      random: this._collection.random,
-      validator: this._collection.validator,
-      factory: this._factory,
-    };
-
-    if (preserveOwner && this._collection.owner !== undefined) {
-      deckOptions.owner = this._collection.owner;
-    }
-
-    const clone = new Deck<TCard, TOwner>(deckOptions);
-
-    if (preserveOwner) {
-      for (let index = 0; index < clonedCards.length; index += 1) {
-        setCardOwner(clonedCards[index], cardOwners[index]);
-      }
-    }
+    clone._collection = this._collection.clone(options);
 
     return clone;
   }
@@ -1049,7 +995,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
    */
   private _assertUnlocked(operation: string): void {
     if (this._locked) {
-      throw new Error(`cards-utils: deck is locked during deal commit (${operation})`);
+      throw new Error(`cards-utils: deck is locked by another operation (${operation})`);
     }
   }
 
