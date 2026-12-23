@@ -174,6 +174,12 @@ interface CardOwnerSnapshot<TCard extends AnyCard> {
   owner: unknown;
 }
 
+interface IncomingCardState<TCard extends AnyCard> {
+  card: TCard;
+  collection: object | undefined;
+  owner: unknown;
+}
+
 /**
  * A mutable, ordered collection of card instances. Serves as the shared base
  * for decks and can be used directly as a hand, pile, or zone.
@@ -585,11 +591,11 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     }
 
     if (cards.length > 0) {
-      for (const card of cards) {
-        this._commitAdd(card);
-      }
-
-      this._touch();
+      this._commitCardsAtomically(cards, () => {
+        for (const card of cards) {
+          this._commitAdd(card);
+        }
+      });
     }
 
     return this;
@@ -635,15 +641,15 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     }
 
     if (cards.length > 0) {
-      for (let cardIndex = 0; cardIndex < cards.length; cardIndex += 1) {
-        const card = cards[cardIndex];
+      this._commitCardsAtomically(cards, () => {
+        for (let cardIndex = 0; cardIndex < cards.length; cardIndex += 1) {
+          const card = cards[cardIndex];
 
-        this._claimCard(card);
-        attachCardToCollection(card, this);
-        this._cards.splice(index + cardIndex, 0, card);
-      }
-
-      this._touch();
+          this._claimCard(card);
+          attachCardToCollection(card, this);
+          this._cards.splice(index + cardIndex, 0, card);
+        }
+      });
     }
 
     return this;
@@ -1505,14 +1511,9 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     const restoredCards = snapshot.slice();
 
     for (const entry of owners) {
-      let currentCollection: object | undefined;
-      let membershipReadable = true;
-
-      try {
-        currentCollection = getCardCollection(entry.card);
-      } catch {
-        membershipReadable = false;
-      }
+      const initialMembership = this._readCardMembership(entry.card);
+      let currentCollection = initialMembership.collection;
+      let membershipReadable = initialMembership.readable;
 
       if (!membershipReadable) {
         if (this._cards.indexOf(entry.card) !== -1) {
@@ -1537,11 +1538,10 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
           // Membership remains with the holder; the card is excluded below.
         }
 
-        try {
-          currentCollection = getCardCollection(entry.card);
-        } catch {
-          membershipReadable = false;
-        }
+        const postHolderMembership = this._readCardMembership(entry.card);
+
+        currentCollection = postHolderMembership.collection;
+        membershipReadable = postHolderMembership.readable;
 
         if (!membershipReadable) {
           if (this._cards.indexOf(entry.card) !== -1) {
@@ -1561,17 +1561,17 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
       this._restoreCardOwner(entry);
 
-      let membershipAfterOwner: object | undefined;
+      const afterOwnerMembership = this._readCardMembership(entry.card);
 
-      try {
-        membershipAfterOwner = getCardCollection(entry.card);
-      } catch {
+      if (!afterOwnerMembership.readable) {
         if (this._cards.indexOf(entry.card) === -1) {
           this._pruneRestoredCard(restoredCards, entry.card);
         }
 
         continue;
       }
+
+      const membershipAfterOwner = afterOwnerMembership.collection;
 
       if (
         membershipAfterOwner !== undefined
@@ -1596,15 +1596,9 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         continue;
       }
 
-      let membership: object | undefined;
+      const membership = this._readCardMembership(card);
 
-      try {
-        membership = getCardCollection(card);
-      } catch {
-        membership = undefined;
-      }
-
-      if (membership === (this as unknown as object)) {
+      if (membership.readable && membership.collection === (this as unknown as object)) {
         try {
           this._releaseCard(card);
         } catch {
@@ -1615,6 +1609,114 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
     this._cards = restoredCards;
     this._touch();
+  }
+
+  /**
+   * Commits a validated card batch under lock and restores prior card states if
+   * an ownership/attachment callback throws.
+   *
+   * @param cards Incoming cards.
+   * @param action Commit action.
+   */
+  private _commitCardsAtomically(cards: readonly TCard[], action: () => void): void {
+    this._locked = true;
+
+    try {
+      const previousCards = this._cards.slice();
+      const states = cards.map((card): IncomingCardState<TCard> => ({
+        card,
+        collection: getCardCollection(card),
+        owner: card.owner,
+      }));
+
+      try {
+        action();
+        this._touch();
+      } catch (error) {
+        this._cards = previousCards;
+
+        for (const state of states) {
+          this._restoreIncomingCardState(state);
+        }
+
+        throw error;
+      }
+    } finally {
+      this._locked = false;
+    }
+  }
+
+  /**
+   * Restores an incoming card's ownership and membership after a failed batch
+   * commit without invoking public setters.
+   *
+   * @param state Saved incoming card state.
+   */
+  private _restoreIncomingCardState(state: IncomingCardState<TCard>): void {
+    let currentCollection: object | undefined;
+
+    try {
+      currentCollection = getCardCollection(state.card);
+    } catch {
+      currentCollection = undefined;
+    }
+
+    if (currentCollection !== undefined && currentCollection !== (this as unknown as object)) {
+      try {
+        if (currentCollection instanceof CardCollection) {
+          const holder = currentCollection as CardCollection<TCard, unknown>;
+
+          if (holder.has(state.card)) {
+            holder.remove(state.card);
+          }
+        }
+      } catch {
+        // Continue best-effort incoming-card restoration.
+      }
+    }
+
+    try {
+      if (canAssignCardOwner(state.card)) {
+        setCardOwnerDirect(state.card, state.owner);
+      }
+    } catch {
+      // Continue restoring membership.
+    }
+
+    try {
+      if (state.collection === undefined) {
+        detachCardFromCollection(state.card);
+      } else {
+        attachCardToCollection(state.card, state.collection);
+      }
+    } catch {
+      // Continue restoring remaining incoming cards.
+    }
+  }
+
+  /**
+   * Reads card membership with one guarded retry for transient failures.
+   *
+   * @param card Card to inspect.
+   * @returns Whether membership was readable and its collection.
+   */
+  private _readCardMembership(card: TCard): {
+    collection: object | undefined;
+    readable: boolean;
+  } {
+    let collection: object | undefined;
+    let readable = false;
+
+    for (let attempt = 0; attempt < 2 && !readable; attempt += 1) {
+      try {
+        collection = getCardCollection(card);
+        readable = true;
+      } catch {
+        readable = false;
+      }
+    }
+
+    return { collection, readable };
   }
 
   /**

@@ -332,6 +332,60 @@ describe('CardCollection', () => {
       expect(collection.toArray()).toEqual([existing]);
     });
 
+    it('restores addMany state when a later ownership commit throws', () => {
+      const collection = new CardCollection({ owner: 'alice' });
+      const existing = card('clubs', '2');
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+
+      collection.add(existing);
+      first.assignOwner('bob');
+      second.assignOwner('carol');
+
+      const originalAssignOwner = second.assignOwner.bind(second);
+
+      second.assignOwner = (): Card<string, string> => {
+        originalAssignOwner('mutated');
+        throw new Error('owner commit failed');
+      };
+
+      expect(() => collection.addMany([first, second])).toThrow('owner commit failed');
+      expect(collection.toArray()).toEqual([existing]);
+      expect(existing.owner).toBe('alice');
+      expect(first.owner).toBe('bob');
+      expect(second.owner).toBe('carol');
+      expect(() => new CardCollection().add(first)).not.toThrow();
+      expect(() => new CardCollection().add(second)).not.toThrow();
+    });
+
+    it('restores insertMany state when a later ownership commit throws', () => {
+      const collection = new CardCollection({ owner: 'alice' });
+      const existingFirst = card('clubs', '2');
+      const existingSecond = card('diamonds', '3');
+      const first = card('hearts', 'A');
+      const second = card('spades', 'K');
+
+      collection.addMany([existingFirst, existingSecond]);
+      first.assignOwner('bob');
+      second.assignOwner('carol');
+
+      const originalAssignOwner = second.assignOwner.bind(second);
+
+      second.assignOwner = (): Card<string, string> => {
+        originalAssignOwner('mutated');
+        throw new Error('owner commit failed');
+      };
+
+      expect(() => collection.insertMany(1, [first, second])).toThrow('owner commit failed');
+      expect(collection.toArray()).toEqual([existingFirst, existingSecond]);
+      expect(existingFirst.owner).toBe('alice');
+      expect(existingSecond.owner).toBe('alice');
+      expect(first.owner).toBe('bob');
+      expect(second.owner).toBe('carol');
+      expect(() => new CardCollection().add(first)).not.toThrow();
+      expect(() => new CardCollection().add(second)).not.toThrow();
+    });
+
     it('retrieves cards by index and handles bounds', () => {
       const collection = new CardCollection({ cards: makeThree() });
 
@@ -1303,6 +1357,108 @@ describe('CardCollection', () => {
       expect(collection.toArray()).toEqual([first, second]);
       expect(collection.has(extra)).toBe(false);
       expect(() => new CardCollection().add(extra)).not.toThrow();
+    });
+
+    it('reconciles earlier released cards after transient membership-read failure', () => {
+      const collection = new CardCollection<Card<string, string>>({ owner: 'alice' });
+      const targetCard = card('hearts', 'A');
+      let membershipFailures = 0;
+      const handler = {
+        get(obj: Card<string, string>, property: PropertyKey): unknown {
+          if (property !== 'owner' && membershipFailures > 0) {
+            membershipFailures -= 1;
+            throw new Error('membership read failed');
+          }
+
+          return (obj as unknown as Record<PropertyKey, unknown>)[property];
+        },
+      };
+      const proxyApi = (
+        globalThis as unknown as {
+          Proxy: {
+            revocable<T extends object>(target: T, handler: object): { proxy: T; revoke(): void };
+          };
+        }
+      ).Proxy;
+      const { proxy: first } = proxyApi.revocable(targetCard, handler);
+      const second = card('spades', 'K');
+
+      collection.addMany([first, second]);
+      second.clearOwner = (): Card<string, string> => {
+        membershipFailures = 1;
+        throw new Error('release failed');
+      };
+
+      expect(() => collection.removeWhere((): boolean => true)).toThrow('release failed');
+      expect(collection.toArray()).toEqual([first, second]);
+      expect(first.owner).toBe('alice');
+      expect(second.owner).toBe('alice');
+      expect(membershipFailures).toBe(0);
+      expect(() => new CardCollection().add(first)).toThrow(
+        'already belongs to another collection',
+      );
+      expect(() => new CardCollection().add(second)).toThrow(
+        'already belongs to another collection',
+      );
+    });
+
+    it('restores transferred cards after transient membership-read failure', () => {
+      const source = new CardCollection<Card<string, string>>();
+      const targetCard = card('hearts', 'A');
+      const other = card('spades', 'K');
+      let membershipFailures = 0;
+      const handler = {
+        get(obj: Card<string, string>, property: PropertyKey): unknown {
+          if (property !== 'owner' && membershipFailures > 0) {
+            membershipFailures -= 1;
+            throw new Error('membership read failed');
+          }
+
+          return (obj as unknown as Record<PropertyKey, unknown>)[property];
+        },
+      };
+      const proxyApi = (
+        globalThis as unknown as {
+          Proxy: {
+            revocable<T extends object>(target: T, handler: object): { proxy: T; revoke(): void };
+          };
+        }
+      ).Proxy;
+      const { proxy: first } = proxyApi.revocable(targetCard, handler);
+      let phase = 0;
+      const target = new CardCollection<Card<string, string>>({
+        validator: (candidate): boolean => {
+          if (candidate === first) {
+            phase += 1;
+
+            if (phase === 1) {
+              return true;
+            }
+
+            membershipFailures = 1;
+
+            return false;
+          }
+
+          return true;
+        },
+      });
+
+      source.addMany([first, other]);
+
+      expect(() => source.transferTo(target, [first, other])).toThrow(
+        'rejected by the collection validator',
+      );
+      expect(source.toArray()).toEqual([first, other]);
+      expect(source.has(first)).toBe(true);
+      expect(source.has(other)).toBe(true);
+      expect(membershipFailures).toBe(0);
+      expect(() => new CardCollection().add(first)).toThrow(
+        'already belongs to another collection',
+      );
+      expect(() => new CardCollection().add(other)).toThrow(
+        'already belongs to another collection',
+      );
     });
 
     it('restores remaining cards when a card proxy is revoked during rollback', () => {
