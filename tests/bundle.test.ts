@@ -6,8 +6,9 @@ const bundles = ['cards-utils.js', 'cards-utils.min.js'].map(
   (name) => new URL(`../dist/${name}`, import.meta.url),
 );
 
-// `dist/` only exists after `bun run build`, which CI runs before the tests.
-describe.if(bundles.every((bundle) => existsSync(bundle)))('UMD bundle', () => {
+// `dist/` only exists after `bun run build`, which CI runs before the tests. Once
+// it exists, a missing bundle is a failure.
+describe.if(existsSync(new URL('../dist/', import.meta.url)))('UMD bundle', () => {
   describe('when loaded as a plain browser script', () => {
     for (const bundle of bundles) {
       it(`creates and deals decks from ${bundle.pathname.split('/').pop()}`, () => {

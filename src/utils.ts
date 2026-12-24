@@ -37,6 +37,27 @@ export function isPlainObject(value: unknown): value is PlainObject {
 }
 
 /**
+ * Checks whether a value is a date, including dates from another realm.
+ *
+ * @param value Value to inspect.
+ * @returns Whether the value holds a date's internal state.
+ */
+export function isDate(value: unknown): value is Date {
+  if (!(value instanceof Date) && Object.prototype.toString.call(value) !== '[object Date]') {
+    return false;
+  }
+
+  try {
+    // Throws for objects that only look like dates.
+    Date.prototype.getTime.call(value);
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Checks whether a value is a finite number.
  *
  * @param value Value to inspect.
@@ -141,10 +162,10 @@ function readProperty(object: object, key: PropertyKey): unknown {
  * themselves) are kept by reference because they cannot be safely cloned.
  *
  * @param value Value to clone.
- * @param ancestors Containers currently being cloned, used to detect cycles.
+ * @param ancestors Stack of containers being cloned, used to detect cycles.
  * @returns An independent copy of the value.
  */
-export function cloneValue<T>(value: T, ancestors: readonly unknown[] = []): T {
+export function cloneValue<T>(value: T, ancestors: unknown[] = []): T {
   if (ancestors.indexOf(value) !== -1) {
     throw new TypeError('cards-utils: card data must not contain circular references');
   }
@@ -153,27 +174,33 @@ export function cloneValue<T>(value: T, ancestors: readonly unknown[] = []): T {
     const copy: unknown[] = [];
 
     const items = value as unknown[];
-    const path = ancestors.concat([value]);
+
+    ancestors.push(value);
 
     for (const item of items) {
-      copy.push(cloneValue(item, path));
+      copy.push(cloneValue(item, ancestors));
     }
+
+    ancestors.pop();
 
     return copy as unknown as T;
   }
 
-  if (value instanceof Date) {
+  if (isDate(value)) {
     return new Date(value.getTime()) as unknown as T;
   }
 
   if (isPlainObject(value)) {
     const copy: PlainObject = Object.getPrototypeOf(value) === null ? Object.create(null) : {};
     const keys = getEnumerableOwnKeys(value);
-    const path = ancestors.concat([value]);
+
+    ancestors.push(value);
 
     for (const key of keys) {
-      defineOwnDataProperty(copy, key, cloneValue(readProperty(value, key), path));
+      defineOwnDataProperty(copy, key, cloneValue(readProperty(value, key), ancestors));
     }
+
+    ancestors.pop();
 
     return copy as unknown as T;
   }
@@ -199,12 +226,8 @@ export function deepEqual(left: unknown, right: unknown): boolean {
     return true;
   }
 
-  if (left instanceof Date || right instanceof Date) {
-    return (
-      left instanceof Date
-      && right instanceof Date
-      && sameValueZero(left.getTime(), right.getTime())
-    );
+  if (isDate(left) || isDate(right)) {
+    return isDate(left) && isDate(right) && sameValueZero(left.getTime(), right.getTime());
   }
 
   if (Array.isArray(left) || Array.isArray(right)) {

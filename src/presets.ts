@@ -931,7 +931,7 @@ export const deckPresets = new DeckPresetRegistry()
       'Spanish 40-card deck',
       '40 Spanish-suited cards with ranks 1-7, sota, caballo, rey.',
       40,
-      (options) => createSpanishDeck({ ...options, size: 40 }),
+      (options) => createPresetDeck(() => generateSpanish(40), options),
     ),
   )
   .register(
@@ -940,7 +940,7 @@ export const deckPresets = new DeckPresetRegistry()
       'Spanish 48-card deck',
       '48 Spanish-suited cards with ranks 1-9, sota, caballo, rey.',
       48,
-      (options) => createSpanishDeck({ ...options, size: 48 }),
+      (options) => createPresetDeck(() => generateSpanish(48), options),
     ),
   )
   .register(
@@ -985,7 +985,7 @@ export const deckPresets = new DeckPresetRegistry()
       'Pinochle 48-card deck',
       'Two copies of ranks A, 10, K, Q, J and 9 in four French suits.',
       48,
-      (options) => createPinochleDeck({ ...options, copies: 2 }),
+      (options) => createPresetDeck(() => generatePinochle(2), options),
     ),
   );
 

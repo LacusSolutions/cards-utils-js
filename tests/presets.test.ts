@@ -476,5 +476,17 @@ describe('Deck presets', () => {
       expect(spanish48.size).toBe(48);
       expect(pinochle.size).toBe(48);
     });
+
+    it('reads options from getters and prototypes in every built-in preset', () => {
+      const options = Object.create({
+        get owner(): string {
+          return 'alice';
+        },
+      }) as PresetDeckOptions;
+
+      for (const preset of deckPresets.list()) {
+        expect(deckPresets.createDeck(preset.id, options).owner).toBe('alice');
+      }
+    });
   });
 });

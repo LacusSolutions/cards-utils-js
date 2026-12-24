@@ -104,6 +104,26 @@ describe('Card', () => {
       expect(card.getAttribute('y')).toBe(2);
     });
 
+    it('copies and compares dates created in another realm', () => {
+      const attributes = runInNewContext('({ date: new Date(0) })') as { date: Date };
+      const card = new Card({ symbol: 'a', value: 1, attributes });
+
+      attributes.date.setTime(1);
+      card.getAttribute('date')?.setTime(2);
+
+      expect(card.getAttribute('date')?.getTime()).toBe(0);
+      expect(
+        card.isEquivalentTo(new Card({ symbol: 'a', value: 1, attributes: { date: new Date(0) } })),
+      ).toBe(true);
+    });
+
+    it('keeps objects that only look like dates by reference', () => {
+      const lookalike = Object.create(Date.prototype) as object;
+      const card = new Card({ symbol: 'a', value: 1, attributes: { lookalike } });
+
+      expect(card.getAttribute('lookalike')).toBe(lookalike);
+    });
+
     it('rejects circular data but accepts repeated references', () => {
       const circular: { self?: unknown } = {};
       const shared = { x: 1 };
