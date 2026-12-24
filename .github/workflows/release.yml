@@ -8,7 +8,6 @@ on:
 env:
   HUSKY: 0
   NODE_VERSION: 26
-  NPM_TOKEN: ${{ secrets.NPM_TOKEN }} # for `@semantic-release/npm`
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # for `semantic-release`
   BUN_VERSION: latest
   BUN_LOCKFILE: bun.lock
@@ -22,7 +21,7 @@ jobs:
       issues: write
       contents: write
       pull-requests: write
-      id-token: write # required for NPM provenance
+      id-token: write # required for NPM trusted publishing (OIDC) and provenance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
