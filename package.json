@@ -1,6 +1,6 @@
 {
   "name": "cards-utils",
-  "version": "0.1.0",
+  "version": "1.1.0",
   "description": "Zero-dependency TypeScript library for generic cards, collections, decks, and deck presets.",
   "license": "MIT",
   "author": {
