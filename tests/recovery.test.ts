@@ -267,6 +267,41 @@ describe('Failed operation recovery', () => {
       });
     }
 
+    it('takes dealt cards back from a hand when clearOwner always throws', () => {
+      const cards = makeCards(2);
+      const deck = new Deck({ cards });
+      const alice = new CardCollection<TestCard>({ owner: 'alice' });
+
+      cards[0].clearOwner = (): never => {
+        throw new Error('release failed');
+      };
+
+      expect(() => deck.deal(1, [alice, new FailingCollection()])).toThrow('commit failed');
+      expect(deck.toArray()).toEqual(cards);
+      expect(alice.size).toBe(0);
+      expect(cards.map((card) => card.owner)).toEqual([undefined, undefined]);
+    });
+
+    it('reports the original transfer error when restoring the receiver also fails', () => {
+      const cards = makeCards(2);
+      const source = new CardCollection({ cards });
+      const target = new FailingCollection();
+      const canAddMany = target.canAddMany.bind(target);
+
+      target.canAddMany = (list): boolean => {
+        Object.defineProperty(target, 'owner', {
+          get: (): never => {
+            throw new Error('owner getter');
+          },
+        });
+
+        return canAddMany(list);
+      };
+
+      expect(() => source.transferTo(target, cards[0])).toThrow('commit failed');
+      expect(source.toArray()).toEqual(cards);
+    });
+
     it('releases ownership on every removal path when clearOwner is overridden', () => {
       const removals: Array<(collection: CardCollection<TestCard>, card: TestCard) => unknown> = [
         (collection, card): unknown => collection.remove(card),

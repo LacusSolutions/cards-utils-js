@@ -1830,6 +1830,16 @@ describe('CardCollection', () => {
   });
 
   describe('when grouping structured definitions', () => {
+    it('matches object keys of a custom selector by identity', () => {
+      const shared = { suit: 'a' };
+      const collection = new CardCollection({
+        cards: [1, 2, 3].map((value) => new Card({ symbol: 'a', value })),
+      });
+      const groups = collection.groupBy((card) => (card.value === 3 ? { suit: 'a' } : shared));
+
+      expect(groups.map((group) => group.cards.length)).toEqual([2, 1]);
+    });
+
     it('matches equal structured symbols and values by content', () => {
       const cards = [1, 2, 1].map(
         (attack) => new Card({ symbol: { kind: 'creature' }, value: { attack } }),

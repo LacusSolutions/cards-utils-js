@@ -675,7 +675,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       return undefined;
     }
 
-    return this._runRemovalTransaction('remove', () => {
+    return this._runTransaction('remove', () => {
       this._releaseCardsAtomically([card]);
       this._cards.splice(index, 1);
       this._touch();
@@ -711,7 +711,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   public removeAt(index: number): TCard {
     this._assertUnlocked('removeAt');
 
-    return this._runRemovalTransaction('removeAt', () => {
+    return this._runTransaction('removeAt', () => {
       this._assertIndex(index, false);
 
       const removed = this._cards[index];
@@ -757,7 +757,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       return removed;
     }
 
-    return this._runRemovalTransaction('removeWhere', () => {
+    return this._runTransaction('removeWhere', () => {
       this._releaseCardsAtomically(removed);
       this._cards = kept;
       this._touch();
@@ -779,7 +779,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
     this._assertListBelongsToCollection(list);
 
-    return this._runRemovalTransaction('discard', () => {
+    return this._runTransaction('discard', () => {
       for (const card of list) {
         if (card.owner !== undefined && !canAssignCardOwner(card)) {
           throw new TypeError('cards-utils: card ownership cannot be released');
@@ -855,7 +855,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   public clear(): this {
     this._assertUnlocked('clear');
 
-    return this._runRemovalTransaction('clear', () => {
+    return this._runTransaction('clear', () => {
       this._releaseCardsAtomically(this._cards.slice());
       this._cards = [];
       this._touch();
@@ -1127,19 +1127,20 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         target.addMany(list);
       } catch (error) {
         if (receiverStarted && targetSnapshot === undefined) {
-          this._rollbackReceiver(target, list);
+          rollbackCustomReceiver(target, list);
         }
-
-        this._restoreSnapshot(previousCards, previousOwners);
 
         if (targetSnapshot !== undefined) {
-          restoreBuiltInCollectionSnapshot(targetSnapshot, list);
-          restoreBuiltInCollectionOwner(targetSnapshot);
+          try {
+            restoreBuiltInCollectionSnapshot(targetSnapshot, list);
+            restoreBuiltInCollectionOwner(targetSnapshot);
+          } catch {
+            // Keep restoring the source and the original error.
+          }
         }
 
-        // Receiver cleanup may only now have released a card that the first pass
-        // could not reclaim.
-        restoreMissingCards(this, previousCards, previousOwners);
+        // Runs after the receiver released the moved cards, so all can be reclaimed.
+        this._restoreSnapshot(previousCards, previousOwners);
 
         reconcileCardOwnerSnapshots(previousOwners, this);
 
@@ -1297,6 +1298,26 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     }
 
     detachCardFromCollection(card);
+  }
+
+  /**
+   * Releases a card during rollback without its public ownership methods, for
+   * cards whose `clearOwner()` throws.
+   *
+   * @param card Card to release.
+   */
+  private _releaseCardDirect(card: TCard): void {
+    try {
+      this._assertCardReleasable(card);
+
+      if (this._isClaimed(card)) {
+        setCardOwnerDirect(card, undefined);
+      }
+
+      detachCardFromCollection(card);
+    } catch {
+      // An unwritable card stays in this collection.
+    }
   }
 
   /**
@@ -1471,47 +1492,14 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   }
 
   /**
-   * Attempts to remove cards that a receiver may have accepted before failure.
-   *
-   * @param receiver Target receiver.
-   * @param cards Cards to roll back.
-   */
-  private _rollbackReceiver(receiver: CardReceiver<TCard>, cards: readonly TCard[]): void {
-    for (let index = cards.length - 1; index >= 0; index -= 1) {
-      const card = cards[index];
-      let present = true;
-
-      try {
-        const has = receiver.has;
-
-        if (typeof has === 'function') {
-          present = has.call(receiver, card);
-        }
-      } catch {
-        present = true;
-      }
-
-      if (!present) {
-        continue;
-      }
-
-      try {
-        receiver.remove(card);
-      } catch {
-        continue;
-      }
-    }
-  }
-
-  /**
-   * Runs a removal action while locked and restores the previous snapshot if
-   * release callbacks throw.
+   * Runs a removal or ownership change while locked and restores the previous
+   * snapshot if a card callback throws.
    *
    * @param operation Operation name for lock errors.
-   * @param action Removal action.
+   * @param action Change to run.
    * @returns Action result.
    */
-  private _runRemovalTransaction<TResult>(operation: string, action: () => TResult): TResult {
+  private _runTransaction<TResult>(operation: string, action: () => TResult): TResult {
     this._assertUnlocked(operation);
     this._locked = true;
 
@@ -1541,7 +1529,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   private _runOwnerTransaction(operation: string, action: () => void): this {
     const previousOwner = this._owner;
 
-    return this._runRemovalTransaction(operation, () => {
+    return this._runTransaction(operation, () => {
       try {
         action();
         this._touch();
@@ -1776,7 +1764,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       try {
         this._releaseCard(card);
       } catch {
-        // Keep restoring the remaining cards.
+        this._releaseCardDirect(card);
       }
 
       const afterRelease = this._readCardMembership(card);
@@ -2569,22 +2557,39 @@ function readStoredCards<TCard extends AnyCard>(
 }
 
 /**
- * Internal helper repeating source restoration when the first pass could not
- * reclaim every card.
+ * Internal helper removing cards that a custom receiver may have accepted
+ * before a handoff failed. Cleanup errors are ignored.
  *
- * @param collection Source collection.
- * @param cards Cards in their original order.
- * @param owners Saved owner entries.
+ * @param receiver Custom receiver.
+ * @param cards Cards to take back.
  */
-export function restoreMissingCards<TCard extends AnyCard, TOwner>(
-  collection: CardCollection<TCard, TOwner>,
+export function rollbackCustomReceiver<TCard extends AnyCard>(
+  receiver: CardReceiver<TCard>,
   cards: readonly TCard[],
-  owners: ReadonlyArray<CardOwnerSnapshot<TCard>>,
 ): void {
-  const stored = readStoredCards(collection as unknown as CardCollection<TCard, unknown>);
+  for (let index = cards.length - 1; index >= 0; index -= 1) {
+    const card = cards[index];
+    let present = true;
 
-  if (cards.some((card): boolean => stored.indexOf(card) === -1)) {
-    restoreCollectionSnapshot(collection, cards, owners);
+    try {
+      const has = receiver.has;
+
+      if (typeof has === 'function') {
+        present = has.call(receiver, card);
+      }
+    } catch {
+      present = true;
+    }
+
+    if (!present) {
+      continue;
+    }
+
+    try {
+      receiver.remove(card);
+    } catch {
+      continue;
+    }
   }
 }
 

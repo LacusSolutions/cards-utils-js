@@ -23,7 +23,7 @@ import {
   restoreBuiltInCollectionOwner,
   restoreBuiltInCollectionSnapshot,
   restoreCollectionSnapshot,
-  restoreMissingCards,
+  rollbackCustomReceiver,
 } from './collection';
 import { isInteger, isObject } from './utils';
 
@@ -832,12 +832,10 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
         if (recipientStarted) {
           for (let index = 0; index <= completed && index < targets.length; index += 1) {
             if (recipientSnapshots[index] === undefined) {
-              this._rollbackRecipient(targets[index], hands[index]);
+              rollbackCustomReceiver(targets[index], hands[index]);
             }
           }
         }
-
-        restoreCollectionSnapshot(this._collection, previousCards, previousOwners);
 
         for (let index = 0; index < recipientSnapshots.length; index += 1) {
           const snapshot = recipientSnapshots[index];
@@ -852,9 +850,8 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
           }
         }
 
-        // Recipient cleanup may only now have released a card that the first pass
-        // could not reclaim.
-        restoreMissingCards(this._collection, previousCards, previousOwners);
+        // Runs after recipients released the dealt cards, so all can be reclaimed.
+        restoreCollectionSnapshot(this._collection, previousCards, previousOwners);
 
         reconcileCardOwnerSnapshots(previousOwners, this._collection);
 
@@ -956,39 +953,6 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
     clone._collection = this._collection.clone(options);
 
     return clone;
-  }
-
-  /**
-   * Attempts to remove cards that a recipient may have accepted before failure.
-   *
-   * @param recipient Target receiver.
-   * @param cards Cards to roll back.
-   */
-  private _rollbackRecipient(recipient: CardReceiver<TCard>, cards: readonly TCard[]): void {
-    for (let index = cards.length - 1; index >= 0; index -= 1) {
-      const card = cards[index];
-      let present = true;
-
-      try {
-        const has = recipient.has;
-
-        if (typeof has === 'function') {
-          present = has.call(recipient, card);
-        }
-      } catch {
-        present = true;
-      }
-
-      if (!present) {
-        continue;
-      }
-
-      try {
-        recipient.remove(card);
-      } catch {
-        continue;
-      }
-    }
   }
 
   /**

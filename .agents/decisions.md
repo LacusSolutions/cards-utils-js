@@ -188,7 +188,7 @@ Guarantees for built-in collections and decks:
 - **Release is enforced.** An operation that cannot release a card's ownership or membership fails instead of detaching an owned card.
 - **Separate successful operations are kept.** If a recipient callback completes its own transfer before the operation is refused, cards that arrived stay, and residents that moved elsewhere are not taken back. A card admitted under an interim collection owner follows the collection back to its restored owner. Cards that belong to the failed operation are reclaimed even from a third collection.
 
-Order of recovery for `transferTo` and `deal`: clean up custom receivers, restore the source, restore built-in receivers (one failure does not stop the others), repeat the source pass if a card was still missing, then reapply saved owners with direct writes. Restoration can call a card's public `assignOwner()`/`clearOwner()`; the collection being restored is locked while that happens. The original error is always rethrown.
+Order of recovery for `transferTo` and `deal`: clean up custom receivers, restore built-in receivers (one failure does not stop the others), restore the source, then reapply saved owners with direct writes. Restoration can call a card's public `assignOwner()`/`clearOwner()`; the collection being restored is locked while that happens. The original error is always rethrown.
 
 Limits:
 
