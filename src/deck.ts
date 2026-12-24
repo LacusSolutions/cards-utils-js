@@ -720,7 +720,10 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       throw new TypeError('cards-utils: recipients must be an array of card collections');
     }
 
-    if (recipients.length === 0) {
+    // Callbacks may alter the caller's array; deal only to checked recipients.
+    const targets = recipients.slice();
+
+    if (targets.length === 0) {
       throw new RangeError('cards-utils: at least one recipient is required');
     }
 
@@ -734,8 +737,8 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       throw new TypeError('cards-utils: deal strategy must be "round-robin" or "block"');
     }
 
-    for (let index = 0; index < recipients.length; index += 1) {
-      const recipient = recipients[index];
+    for (let index = 0; index < targets.length; index += 1) {
+      const recipient = targets[index];
       const receiver = recipient as unknown as {
         addMany?: unknown;
         canAddMany?: unknown;
@@ -751,12 +754,12 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
         throw new TypeError('cards-utils: recipients must be card receivers');
       }
 
-      if (recipients.indexOf(recipient) !== index) {
+      if (targets.indexOf(recipient) !== index) {
         throw new Error('cards-utils: recipients must be distinct collections');
       }
     }
 
-    const total = countPerRecipient * recipients.length;
+    const total = countPerRecipient * targets.length;
 
     if (total > this._collection.size) {
       throw new RangeError(
@@ -777,7 +780,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
       try {
         captureCardOwnerSnapshots(previousCards, previousOwners);
 
-        for (const recipient of recipients) {
+        for (const recipient of targets) {
           const collection = getBuiltInCollection<TCard>(recipient);
 
           if (collection === undefined) {
@@ -793,15 +796,15 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
 
         const dealtCards = previousCards.slice(0, total);
 
-        hands = recipients.map((): TCard[] => []);
+        hands = targets.map((): TCard[] => []);
 
         if (countPerRecipient > 0) {
           if (strategy === 'round-robin') {
             for (let index = 0; index < dealtCards.length; index += 1) {
-              hands[index % recipients.length].push(dealtCards[index]);
+              hands[index % targets.length].push(dealtCards[index]);
             }
           } else {
-            for (let recipientIndex = 0; recipientIndex < recipients.length; recipientIndex += 1) {
+            for (let recipientIndex = 0; recipientIndex < targets.length; recipientIndex += 1) {
               const start = recipientIndex * countPerRecipient;
 
               for (let offset = 0; offset < countPerRecipient; offset += 1) {
@@ -811,8 +814,8 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
           }
         }
 
-        for (let index = 0; index < recipients.length; index += 1) {
-          if (!recipients[index].canAddMany(hands[index])) {
+        for (let index = 0; index < targets.length; index += 1) {
+          if (!targets[index].canAddMany(hands[index])) {
             throw new Error(`cards-utils: recipient ${index} cannot accept the dealt cards`);
           }
         }
@@ -821,15 +824,15 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
 
         recipientStarted = true;
 
-        for (let index = 0; index < recipients.length; index += 1) {
-          recipients[index].addMany(hands[index]);
+        for (let index = 0; index < targets.length; index += 1) {
+          targets[index].addMany(hands[index]);
           completed += 1;
         }
       } catch (error) {
         if (recipientStarted) {
-          for (let index = 0; index <= completed && index < recipients.length; index += 1) {
+          for (let index = 0; index <= completed && index < targets.length; index += 1) {
             if (recipientSnapshots[index] === undefined) {
-              this._rollbackRecipient(recipients[index], hands[index]);
+              this._rollbackRecipient(targets[index], hands[index]);
             }
           }
         }

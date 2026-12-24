@@ -64,13 +64,13 @@ Each record states context, decision, alternatives considered, rationale, and co
 
 ## ADR-006: Deck Composes CardCollection Instead of Inheriting
 
-**Context:** A deck needs collection management plus drawing/peeking/dealing/reset. Inheritance would couple deck construction to collection internals and expose protected state.
+**Context:** A deck needs collection management plus drawing/peeking/dealing/reset. Inheritance would couple deck construction to collection internals and expose internal state.
 
 **Decision:** `Deck` holds a private `CardCollection` and delegates public collection methods, adding top-of-deck operations. Deck satisfies the structural `CardReceiver` contract (`canAddMany`, `addMany`, `remove`).
 
 **Alternatives:** `Deck extends CardCollection`; duplicate collection logic in `Deck`; free-function utilities only.
 
-**Rationale:** Composition keeps responsibilities explicit and prevents `Deck` from depending on `CardCollection` protected fields. It also keeps the deck's extra behavior isolated and avoids TypeScript emit helpers that complicate the existing UMD build pipeline.
+**Rationale:** Composition keeps responsibilities explicit and prevents `Deck` from depending on `CardCollection` private fields. It also keeps the deck's extra behavior isolated and avoids TypeScript emit helpers that complicate the existing UMD build pipeline.
 
 **Consequences:** Collection methods are forwarded explicitly in `Deck`; new public collection methods require a matching delegation if they should be part of deck behavior. Configuration getters on `CardCollection` allow `Deck#clone` to reproduce settings.
 
@@ -181,9 +181,9 @@ This record is the single description of the guarantees; other documents link he
 Guarantees for built-in collections and decks:
 
 - **Failure is atomic.** If `add*`, `insert*`, `remove*`, `discard`, `clear`, `assignOwner`, `clearOwner`, `draw`, `transferTo`, `deal*`, or factory-backed `reset` throws, card order, membership, and ownership return to their previous state.
-- **Validation runs first.** Batches, recipients, and random values are checked before anything changes. Membership, writability, and the duplicate policy are checked again after ownership callbacks. Stored cards are compared with each other again only if a callback changed one of their owners.
+- **Validation runs first.** Batches, recipients, and random values are checked before anything changes, and the batch and recipient list are copied so a callback cannot swap an entry after it was checked. Membership, writability, and the duplicate policy are checked again after ownership callbacks. Stored cards are compared with each other again only if a validator or ownership callback changed one of their owners.
 - **Reentrant mutation is rejected.** A collection is locked while it commits, releases, transfers, changes owner, or restores. `sort`, `shuffle`, `removeWhere`, and add/insert validation run unlocked but throw if a callback changed the collection. Read-only iteration works on a snapshot, so its callbacks may mutate.
-- **Rollback does not re-run admission rules** or the duplicate policy, so stateful validators cannot block it. `clone()` follows the same rule.
+- **Rollback does not re-run admission rules** or the duplicate policy, so stateful validators cannot block it. `clone()` follows the same rule and keeps the admission order.
 - **Owner capture is guarded.** If reading a later card's owner throws, owners already captured are restored.
 - **Release is enforced.** An operation that cannot release a card's ownership or membership fails instead of detaching an owned card.
 - **Separate successful operations are kept.** If a recipient callback completes its own transfer before the operation is refused, cards that arrived stay, and residents that moved elsewhere are not taken back. A card admitted under an interim collection owner follows the collection back to its restored owner. Cards that belong to the failed operation are reclaimed even from a third collection.
@@ -194,6 +194,11 @@ Limits:
 
 - Cards that become frozen, or Proxies that refuse writes or reads, may not be fully restorable. A card that cannot be detached stays stored in the collection its membership names, possibly with its earlier owner.
 - Direct writes still pass through Proxy traps.
+- A card's `owner` must reflect `assignOwner()`/`clearOwner()`. Removal fails for a subclass whose `owner` getter keeps reporting the collection owner after release.
+- Overrides of `assignOwner()`/`clearOwner()` are trusted: the resulting owner is not verified, so an override may normalize it or change another card's owner.
+- A resident that a callback merely removes from a recipient (without placing it elsewhere) returns to that recipient if the handoff is then refused.
+- After a successful `deal`, an earlier hand may no longer hold its cards if a later recipient's callback removed them; the returned hands describe what was dealt.
+- Receivers must finish synchronously. A custom receiver that already held a card before a retry loses it if the retry fails.
 - Cleanup errors from custom receivers are ignored, so a custom receiver may keep a card that was also restored to the source.
 
 Implementation notes: membership and admission order are non-enumerable slots on the card, with a short-lived `WeakMap` marker published during attachment. Admission order feeds directional duplicate policies. `CardReceiver` requires `remove`; optional `has` avoids removing absent cards.

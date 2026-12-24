@@ -38,7 +38,13 @@ type CardPairCallback<TCard extends AnyCard, TResult> = {
  * Policy controlling which duplicate cards a collection accepts.
  */
 export type DuplicatePolicy<TCard extends AnyCard = AnyCard> =
-  'allow' | 'reject-equivalent' | 'reject-id' | CardPairCallback<TCard, boolean>;
+  | 'allow'
+  | 'reject-equivalent'
+  | 'reject-id'
+  | {
+      // Named parameters: `existing` was admitted before `incoming`.
+      bivarianceHack(existing: TCard, incoming: TCard): boolean;
+    }['bivarianceHack'];
 
 /**
  * Comparator used to order cards. Negative, zero, or positive like
@@ -556,7 +562,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     const version = this._version;
     const planned = this._cards.slice();
 
-    for (const card of cards) {
+    for (const card of cards.slice()) {
       if (!(card instanceof Card)) {
         return false;
       }
@@ -619,50 +625,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     }
 
     this._assertUnlocked('add');
-
-    const version = this._version;
-    const planned = this._cards.slice();
-
-    for (const card of cards) {
-      this._assertCardCanJoin(card, planned);
-      this._assertUnmodified(version, 'card addition validation');
-      planned.push(card);
-    }
-
-    for (const card of cards) {
-      this._assertCardCommutable(card);
-    }
-
-    if (cards.length > 0) {
-      this._commitCardsAtomically(cards, () => {
-        for (const card of cards) {
-          this._assertCardCommutable(card);
-
-          const admissionSequence = this._nextAdmissionSequence;
-
-          if (!setCardAdmissionSequence(card, admissionSequence)) {
-            throw new TypeError('cards-utils: card admission sequence cannot be recorded');
-          }
-
-          this._assertCardCommutable(card);
-
-          if (getCardCollection(card) !== undefined) {
-            throw new Error('cards-utils: card already belongs to another collection');
-          }
-
-          attachCardToCollection(card, this);
-
-          if (captureCardAdmissionSequence(card) !== admissionSequence) {
-            throw new TypeError(
-              'cards-utils: card admission sequence changed during membership verification',
-            );
-          }
-
-          this._nextAdmissionSequence += 1;
-          this._cards.push(card);
-        }
-      });
-    }
+    this._admitCards(cards, this._cards.length, 'card addition validation');
 
     return this;
   }
@@ -692,52 +655,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
     this._assertUnlocked('insert');
     this._assertIndex(index, true);
-
-    const version = this._version;
-    const planned = this._cards.slice();
-
-    for (const card of cards) {
-      this._assertCardCanJoin(card, planned);
-      this._assertUnmodified(version, 'card insertion validation');
-      planned.push(card);
-    }
-
-    for (const card of cards) {
-      this._assertCardCommutable(card);
-    }
-
-    if (cards.length > 0) {
-      this._commitCardsAtomically(cards, () => {
-        for (let cardIndex = 0; cardIndex < cards.length; cardIndex += 1) {
-          const card = cards[cardIndex];
-
-          this._assertCardCommutable(card);
-
-          const admissionSequence = this._nextAdmissionSequence;
-
-          if (!setCardAdmissionSequence(card, admissionSequence)) {
-            throw new TypeError('cards-utils: card admission sequence cannot be recorded');
-          }
-
-          this._assertCardCommutable(card);
-
-          if (getCardCollection(card) !== undefined) {
-            throw new Error('cards-utils: card already belongs to another collection');
-          }
-
-          attachCardToCollection(card, this);
-
-          if (captureCardAdmissionSequence(card) !== admissionSequence) {
-            throw new TypeError(
-              'cards-utils: card admission sequence changed during membership verification',
-            );
-          }
-
-          this._nextAdmissionSequence += 1;
-          this._cards.splice(index + cardIndex, 0, card);
-        }
-      });
-    }
+    this._admitCards(cards, index, 'card insertion validation');
 
     return this;
   }
@@ -758,7 +676,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     }
 
     return this._runRemovalTransaction('remove', () => {
-      this._releaseCard(card);
+      this._releaseCardsAtomically([card]);
       this._cards.splice(index, 1);
       this._touch();
 
@@ -799,7 +717,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       const removed = this._cards[index];
 
       this._assertCardReleasable(removed);
-      this._releaseCard(removed);
+      this._releaseCardsAtomically([removed]);
       this._cards.splice(index, 1);
       this._touch();
 
@@ -985,7 +903,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
       if (previousOwner !== undefined) {
         for (const card of this._cards) {
-          if (card.owner === previousOwner) {
+          if (sameValueZero(card.owner, previousOwner)) {
             card.clearOwner();
           }
         }
@@ -1255,6 +1173,8 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
     const preserveId = options.preserveId === true;
     const preserveOwner = options.preserveOwner === true;
+    const sourceCards = this._cards.slice();
+    const admissionOrder = getAdmissionOrder(sourceCards);
     const clonedCards: TCard[] = [];
     const cardOwners: unknown[] = [];
     const cardCloneOptions: CardCloneOptions = {
@@ -1262,7 +1182,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       preserveOwner: false,
     };
 
-    for (const card of this._cards) {
+    for (const card of sourceCards) {
       cardOwners.push(card.owner);
       clonedCards.push(card.clone(cardCloneOptions) as unknown as TCard);
     }
@@ -1280,6 +1200,12 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     // without re-running them.
     clone._duplicatePolicy = this._duplicatePolicy;
     clone._validator = this._validator;
+
+    // Directional duplicate policies compare cards in admission order, which can
+    // differ from their positions.
+    for (let sequence = 0; sequence < admissionOrder.length; sequence += 1) {
+      setCardAdmissionSequence(clonedCards[admissionOrder[sequence]], sequence);
+    }
 
     if (preserveOwner) {
       for (let index = 0; index < clonedCards.length; index += 1) {
@@ -1333,12 +1259,23 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   }
 
   /**
-   * Releases a card when it is removed from this collection.
+   * Checks whether a card carries this collection's owner. `NaN` matches
+   * itself.
    *
-   * @param card Card to release.
+   * @param card Card to check.
+   * @returns Whether removal must release the card's ownership.
+   */
+  private _isClaimed(card: TCard): boolean {
+    return this._owner !== undefined && sameValueZero(card.owner, this._owner);
+  }
+
+  /**
+   * Checks that a card's ownership and membership can be released.
+   *
+   * @param card Card to check.
    */
   private _assertCardReleasable(card: TCard): void {
-    if (this._owner !== undefined && card.owner === this._owner && !canAssignCardOwner(card)) {
+    if (this._isClaimed(card) && !canAssignCardOwner(card)) {
       throw new TypeError('cards-utils: card ownership cannot be released');
     }
 
@@ -1347,10 +1284,15 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     }
   }
 
+  /**
+   * Releases a card when it is removed from this collection.
+   *
+   * @param card Card to release.
+   */
   private _releaseCard(card: TCard): void {
     this._assertCardReleasable(card);
 
-    if (this._owner !== undefined && card.owner === this._owner) {
+    if (this._isClaimed(card)) {
       card.clearOwner();
     }
 
@@ -1648,7 +1590,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
     for (let index = cards.length - 1; index >= 0; index -= 1) {
       const card = cards[index];
 
-      if (this._owner !== undefined && card.owner === this._owner) {
+      if (this._isClaimed(card)) {
         card.clearOwner();
       }
     }
@@ -1661,27 +1603,25 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       for (let index = cards.length - 1; index >= 0; index -= 1) {
         const card = cards[index];
 
-        if (this._owner !== undefined && card.owner === this._owner) {
+        if (this._isClaimed(card)) {
           card.clearOwner();
           releaseChanged = true;
         }
       }
     }
 
-    if (this._owner !== undefined) {
-      for (const card of cards) {
-        if (card.owner === this._owner && canAssignCardOwner(card)) {
-          try {
-            setCardOwnerDirect(card, undefined);
-          } catch {
-            // Keep releasing remaining cards.
-          }
+    for (const card of cards) {
+      if (this._isClaimed(card) && canAssignCardOwner(card)) {
+        try {
+          setCardOwnerDirect(card, undefined);
+        } catch {
+          // Keep releasing remaining cards.
         }
       }
     }
 
     for (const card of cards) {
-      if (this._owner !== undefined && card.owner === this._owner) {
+      if (this._isClaimed(card)) {
         throw new TypeError('cards-utils: card ownership cannot be released');
       }
 
@@ -1856,13 +1796,86 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
   }
 
   /**
+   * Validates a batch and commits it at a position.
+   *
+   * @param cards Cards to admit.
+   * @param index Position of the first card.
+   * @param operation Operation name for the reentrancy error.
+   */
+  private _admitCards(cards: readonly TCard[], index: number, operation: string): void {
+    // Callbacks may alter the caller's array; only validated cards are committed.
+    const batch = cards.slice();
+    const version = this._version;
+    const planned = this._cards.slice();
+    // Only equivalence and custom policies can depend on a stored card's owner.
+    const ownersBefore =
+      this._duplicatePolicy === 'allow' || this._duplicatePolicy === 'reject-id'
+        ? []
+        : planned.map((card): { card: TCard; owner: unknown } => ({
+            card,
+            owner: readOwner(card),
+          }));
+
+    for (const card of batch) {
+      this._assertCardCanJoin(card, planned);
+      this._assertUnmodified(version, operation);
+      planned.push(card);
+    }
+
+    for (const card of batch) {
+      this._assertCardCommutable(card);
+    }
+
+    if (batch.length === 0) {
+      return;
+    }
+
+    this._commitCardsAtomically(batch, ownersBefore, () => {
+      for (let offset = 0; offset < batch.length; offset += 1) {
+        const card = batch[offset];
+
+        this._assertCardCommutable(card);
+
+        const admissionSequence = this._nextAdmissionSequence;
+
+        if (!setCardAdmissionSequence(card, admissionSequence)) {
+          throw new TypeError('cards-utils: card admission sequence cannot be recorded');
+        }
+
+        this._assertCardCommutable(card);
+
+        if (getCardCollection(card) !== undefined) {
+          throw new Error('cards-utils: card already belongs to another collection');
+        }
+
+        attachCardToCollection(card, this);
+
+        if (captureCardAdmissionSequence(card) !== admissionSequence) {
+          throw new TypeError(
+            'cards-utils: card admission sequence changed during membership verification',
+          );
+        }
+
+        this._nextAdmissionSequence += 1;
+        this._cards.splice(index + offset, 0, card);
+      }
+    });
+  }
+
+  /**
    * Commits a validated card batch under lock and restores prior card states if
    * an ownership/attachment callback throws.
    *
    * @param cards Incoming cards.
-   * @param action Commit action.
+   * @param ownersBefore Stored cards' owners read before validation, used to
+   *   detect owner changes made by callbacks.
+   * @param attachAction Commit action.
    */
-  private _commitCardsAtomically(cards: readonly TCard[], attachAction: () => void): void {
+  private _commitCardsAtomically(
+    cards: readonly TCard[],
+    ownersBefore: ReadonlyArray<{ card: TCard; owner: unknown }>,
+    attachAction: () => void,
+  ): void {
     this._locked = true;
 
     try {
@@ -1899,7 +1912,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         this._assertBatchDuplicateInvariant(
           previousCards,
           cards,
-          existingOwners.some((entry): boolean => !sameValue(entry.card.owner, entry.owner)),
+          ownersBefore.some((entry): boolean => !sameValue(readOwner(entry.card), entry.owner)),
         );
 
         for (const card of cards) {
@@ -2103,26 +2116,16 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
       return;
     }
 
-    const orderedExisting = existingCards.map(
-      (card, index): { card: TCard; index: number; sequence: number } => ({
-        card,
-        index,
-        sequence: getCardAdmissionSequence(card) ?? index,
-      }),
-    );
-
-    orderedExisting.sort(
-      (left, right): number => left.sequence - right.sequence || left.index - right.index,
-    );
-
     const earlier: TCard[] = [];
 
-    for (const entry of orderedExisting) {
-      if (recheckExisting && this._findDuplicate(entry.card, earlier) !== undefined) {
+    for (const index of getAdmissionOrder(existingCards)) {
+      const card = existingCards[index];
+
+      if (recheckExisting && this._findDuplicate(card, earlier) !== undefined) {
         throw new Error('cards-utils: card violates the collection duplicate policy');
       }
 
-      earlier.push(entry.card);
+      earlier.push(card);
     }
 
     for (const card of incomingCards) {
@@ -2583,6 +2586,22 @@ export function restoreMissingCards<TCard extends AnyCard, TOwner>(
   if (cards.some((card): boolean => stored.indexOf(card) === -1)) {
     restoreCollectionSnapshot(collection, cards, owners);
   }
+}
+
+/**
+ * Lists card positions from the earliest admitted to the latest.
+ *
+ * @param cards Stored cards.
+ * @returns Indexes into `cards` in admission order.
+ */
+function getAdmissionOrder(cards: readonly AnyCard[]): number[] {
+  return cards
+    .map((card, index): { index: number; sequence: number } => ({
+      index,
+      sequence: getCardAdmissionSequence(card) ?? index,
+    }))
+    .sort((left, right): number => left.sequence - right.sequence || left.index - right.index)
+    .map((entry): number => entry.index);
 }
 
 function restoreCollectionOwnerDirect<TCard extends AnyCard, TOwner>(

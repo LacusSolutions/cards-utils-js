@@ -267,6 +267,25 @@ describe('Failed operation recovery', () => {
       });
     }
 
+    it('releases ownership on every removal path when clearOwner is overridden', () => {
+      const removals: Array<(collection: CardCollection<TestCard>, card: TestCard) => unknown> = [
+        (collection, card): unknown => collection.remove(card),
+        (collection): unknown => collection.removeAt(0),
+        (collection): unknown => collection.removeWhere((): boolean => true),
+        (collection, card): unknown => collection.discard(card),
+        (collection): unknown => collection.clear(),
+      ];
+
+      for (const removal of removals) {
+        const [card] = makeCards(1);
+
+        card.clearOwner = (): TestCard => card;
+        removal(new CardCollection<TestCard>({ cards: [card], owner: 'alice' }), card);
+
+        expect(card.owner).toBeUndefined();
+      }
+    });
+
     it('keeps every card in the deck when a multi-card draw fails', () => {
       const cards = makeCards(4);
       const deck = new Deck({ cards, owner: 'dealer' });
@@ -303,6 +322,114 @@ describe('Failed operation recovery', () => {
       expect(() => collection.clearOwner()).toThrow('vetoed');
       expect(collection.owner).toBe('alice');
       expect(cards.map((card) => card.owner)).toEqual(['alice', 'alice', 'alice']);
+    });
+  });
+
+  describe('when a callback changes the state it was checked against', () => {
+    it('commits only the cards the validator approved', () => {
+      const [first, second, unapproved] = makeCards(3);
+
+      for (const operation of ['addMany', 'insertMany'] as const) {
+        const batch = [first, second];
+        const collection = new CardCollection<TestCard>({
+          validator: (card): boolean => {
+            if (card === second) {
+              batch[0] = unapproved;
+            }
+
+            return card !== unapproved;
+          },
+        });
+
+        if (operation === 'addMany') {
+          collection.addMany(batch);
+        } else {
+          collection.insertMany(0, batch);
+        }
+
+        expect(collection.toArray()).toEqual([first, second]);
+        collection.clear();
+      }
+    });
+
+    it('deals only to the recipients that were checked', () => {
+      const deck = new Deck({ cards: makeCards(2) });
+      const first = new CardCollection<TestCard>();
+      const second = new CardCollection<TestCard>();
+      const substitute = new CardCollection<TestCard>();
+      const recipients: Array<CardReceiver<TestCard>> = [first, second];
+
+      second.canAddMany = (): boolean => {
+        recipients[0] = substitute;
+
+        return true;
+      };
+      deck.deal(1, recipients);
+
+      expect([first.size, second.size, substitute.size]).toEqual([1, 1, 0]);
+    });
+
+    it('rejects a batch when a validator makes stored cards conflict', () => {
+      const [first, second, incoming] = makeCards(3);
+      const collection = new CardCollection<TestCard>({
+        cards: [first, second],
+        duplicatePolicy: (existing, card): boolean =>
+          existing.owner !== undefined && existing.owner === card.owner,
+        validator: (card): boolean => {
+          if (card === incoming) {
+            second.assignOwner('alice');
+          }
+
+          return true;
+        },
+      });
+
+      first.assignOwner('alice');
+      second.assignOwner('bob');
+
+      expect(() => collection.add(incoming)).toThrow('duplicate policy');
+      expect(collection.toArray()).toEqual([first, second]);
+    });
+  });
+
+  describe('when the owner is NaN', () => {
+    it('releases cards on removal and when ownership is cleared', () => {
+      const [removed, kept] = makeCards(2);
+      const collection = new CardCollection<TestCard, number>({
+        cards: [removed, kept],
+        owner: NaN,
+      });
+
+      expect(removed.isOwnedBy(NaN)).toBe(true);
+      collection.remove(removed);
+      expect(removed.owner).toBeUndefined();
+      collection.clearOwner();
+      expect(kept.owner).toBeUndefined();
+    });
+  });
+
+  describe('when cloning cards stored out of admission order', () => {
+    it('keeps the argument order of directional duplicate policies', () => {
+      const card = (value: number): TestCard => new Card({ symbol: 'test', value });
+      const source = new CardCollection<TestCard>({
+        cards: [card(10)],
+        duplicatePolicy: (existing, incoming): boolean => existing.value < incoming.value,
+        owner: 'alice',
+      }).insert(0, card(5));
+
+      for (const collection of [source.clone({ preserveOwner: true }), source]) {
+        const incoming = card(1);
+
+        // A changed owner makes the stored cards be compared with each other.
+        incoming.assignOwner = function assignOwner(this: TestCard, owner: unknown): TestCard {
+          collection.get(0).clearOwner();
+
+          return Card.prototype.assignOwner.call(this, owner) as TestCard;
+        };
+        collection.add(incoming);
+
+        expect(collection.map((entry) => entry.value)).toEqual([5, 10, 1]);
+      }
     });
   });
 });

@@ -6,6 +6,7 @@ import {
   isNonEmptyString,
   isObject,
   isPlainObject,
+  sameValueZero,
 } from './utils';
 
 /**
@@ -290,7 +291,7 @@ export class Card<
    * @returns Whether the current owner matches.
    */
   public isOwnedBy(owner: TOwner): boolean {
-    return this._owner !== undefined && this._owner === owner;
+    return this._owner !== undefined && sameValueZero(this._owner, owner);
   }
 
   /**
