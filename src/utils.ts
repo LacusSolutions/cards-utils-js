@@ -226,6 +226,11 @@ export function deepEqual(left: unknown, right: unknown): boolean {
     return true;
   }
 
+  // `typeof` rather than `isObject()`: grouping compares many primitive keys.
+  if (typeof left !== 'object' || typeof right !== 'object') {
+    return false;
+  }
+
   if (isDate(left) || isDate(right)) {
     return isDate(left) && isDate(right) && sameValueZero(left.getTime(), right.getTime());
   }

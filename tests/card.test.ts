@@ -126,11 +126,12 @@ describe('Card', () => {
 
     it('rejects circular data but accepts repeated references', () => {
       const circular: { self?: unknown } = {};
-      const shared = { x: 1 };
+      const shared = { x: [1] };
+      const value = [shared, shared, shared.x, shared.x];
 
       circular.self = [circular];
       expect(() => new Card({ symbol: 'a', value: circular })).toThrow('circular references');
-      expect(new Card({ symbol: 'a', value: [shared, shared] }).value).toEqual([shared, shared]);
+      expect(new Card({ symbol: 'a', value }).value).toEqual(value);
     });
 
     it('rejects invalid definitions', () => {

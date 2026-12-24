@@ -181,7 +181,7 @@ This record is the single description of the guarantees; other documents link he
 Guarantees for built-in collections and decks:
 
 - **Failure is atomic.** If `add*`, `insert*`, `remove*`, `discard`, `clear`, `assignOwner`, `clearOwner`, `draw`, `transferTo`, `deal*`, or factory-backed `reset` throws, card order, membership, and ownership return to their previous state.
-- **Validation runs first.** Batches, recipients, and random values are checked before anything changes, and the batch and recipient list are copied so a callback cannot swap an entry after it was checked. Membership, writability, and the duplicate policy are checked again after ownership callbacks. Stored cards are compared with each other again only if a validator or ownership callback changed one of their owners.
+- **Validation runs first.** Batches, recipients, and random values are checked before anything changes, and the batch and recipient list are copied so a callback cannot swap an entry after it was checked. Receivers get their own copy of the cards handed to them. Membership, writability, and the duplicate policy are checked again after ownership callbacks. Stored cards are compared with each other again only if a validator or ownership callback changed one of their owners.
 - **Reentrant mutation is rejected.** A collection is locked while it commits, releases, transfers, changes owner, or restores. `sort`, `shuffle`, `removeWhere`, and add/insert validation run unlocked but throw if a callback changed the collection. Read-only iteration works on a snapshot, so its callbacks may mutate.
 - **Rollback does not re-run admission rules** or the duplicate policy, so stateful validators cannot block it. `clone()` follows the same rule and keeps the admission order.
 - **Owner capture is guarded.** If reading a later card's owner throws, owners already captured are restored.
@@ -195,6 +195,8 @@ Limits:
 - Cards that become frozen, or Proxies that refuse writes or reads, may not be fully restorable. A card that cannot be detached stays stored in the collection its membership names, possibly with its earlier owner.
 - Direct writes still pass through Proxy traps.
 - A card's `owner` must reflect `assignOwner()`/`clearOwner()`. Removal fails for a subclass whose `owner` getter keeps reporting the collection owner after release.
+- A card that a receiver forwarded to a third collection stays there if its `clearOwner()` keeps throwing.
+- An owner that a validator or duplicate predicate changes before the commit starts is that callback's own change and is not rolled back.
 - Overrides of `assignOwner()`/`clearOwner()` are trusted: the resulting owner is not verified, so an override may normalize it or change another card's owner.
 - A resident that a callback merely removes from a recipient (without placing it elsewhere) returns to that recipient if the handoff is then refused.
 - After a successful `deal`, an earlier hand may no longer hold its cards if a later recipient's callback removed them; the returned hands describe what was dealt.

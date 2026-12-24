@@ -815,7 +815,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
         }
 
         for (let index = 0; index < targets.length; index += 1) {
-          if (!targets[index].canAddMany(hands[index])) {
+          if (!targets[index].canAddMany(hands[index].slice())) {
             throw new Error(`cards-utils: recipient ${index} cannot accept the dealt cards`);
           }
         }
@@ -825,7 +825,7 @@ export class Deck<TCard extends AnyCard = Card, TOwner = unknown> {
         recipientStarted = true;
 
         for (let index = 0; index < targets.length; index += 1) {
-          targets[index].addMany(hands[index]);
+          targets[index].addMany(hands[index].slice());
           completed += 1;
         }
       } catch (error) {

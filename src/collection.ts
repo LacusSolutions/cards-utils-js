@@ -716,7 +716,6 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
 
       const removed = this._cards[index];
 
-      this._assertCardReleasable(removed);
       this._releaseCardsAtomically([removed]);
       this._cards.splice(index, 1);
       this._touch();
@@ -1111,7 +1110,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
           captureBuiltInCollectionOwners(targetSnapshot);
         }
 
-        if (!target.canAddMany(list)) {
+        if (!target.canAddMany(list.slice())) {
           throw new Error('cards-utils: target collection cannot accept the transferred cards');
         }
 
@@ -1124,7 +1123,7 @@ export class CardCollection<TCard extends AnyCard = Card, TOwner = unknown> {
         this._removeCardsLocked(list);
 
         receiverStarted = true;
-        target.addMany(list);
+        target.addMany(list.slice());
       } catch (error) {
         if (receiverStarted && targetSnapshot === undefined) {
           rollbackCustomReceiver(target, list);

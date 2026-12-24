@@ -404,6 +404,53 @@ describe('Failed operation recovery', () => {
       expect([first.size, second.size, substitute.size]).toEqual([1, 1, 0]);
     });
 
+    it('hands off every card when a receiver consumes the list it is given', () => {
+      class DrainingReceiver implements CardReceiver<TestCard> {
+        public readonly stored: TestCard[] = [];
+
+        public constructor(private readonly _fails: boolean) {}
+
+        public canAddMany(cards: readonly TestCard[]): boolean {
+          (cards as TestCard[]).pop();
+
+          return true;
+        }
+
+        public addMany(cards: readonly TestCard[]): void {
+          while (cards.length > 0) {
+            this.stored.push((cards as TestCard[]).shift() as TestCard);
+          }
+
+          if (this._fails) {
+            throw new Error('commit failed');
+          }
+        }
+
+        public remove(card: TestCard): void {
+          this.stored.splice(this.stored.indexOf(card), 1);
+        }
+      }
+
+      const cards = makeCards(2);
+      const handoffs: Array<(deck: Deck<TestCard>, to: DrainingReceiver) => TestCard[]> = [
+        (deck, to): TestCard[] => deck.dealTo(to, 2),
+        (deck, to): TestCard[] => deck.transferTo(to, cards),
+      ];
+
+      for (const handoff of handoffs) {
+        const deck = new Deck({ cards });
+        const failing = new DrainingReceiver(true);
+        const receiver = new DrainingReceiver(false);
+
+        expect(() => handoff(deck, failing)).toThrow('commit failed');
+        expect(failing.stored).toEqual([]);
+        expect(deck.toArray()).toEqual(cards);
+        expect(handoff(deck, receiver)).toEqual(cards);
+        expect(receiver.stored).toEqual(cards);
+        expect(deck.isEmpty).toBe(true);
+      }
+    });
+
     it('rejects a batch when a validator makes stored cards conflict', () => {
       const [first, second, incoming] = makeCards(3);
       const collection = new CardCollection<TestCard>({
