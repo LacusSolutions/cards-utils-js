@@ -5,7 +5,7 @@
 ![NPM Latest Version](https://img.shields.io/npm/v/cards-utils)
 ![Bundle Size](https://img.shields.io/bundlephobia/min/cards-utils?label=bundle%20size)
 ![Downloads Count](https://img.shields.io/npm/dm/cards-utils.svg)
-![Test Status](https://img.shields.io/github/actions/workflow/status/LacusSolutions/cards-utils-js/release.yml?label=ci/cd)
+![Test Status](https://img.shields.io/github/actions/workflow/status/LacusSolutions/cards-utils-js/publish.yml?label=ci/cd)
 ![Last Update Date](https://img.shields.io/github/last-commit/LacusSolutions/cards-utils-js)
 ![Project License](https://img.shields.io/github/license/LacusSolutions/cards-utils-js)
 
