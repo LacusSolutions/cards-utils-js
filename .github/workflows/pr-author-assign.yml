@@ -1,15 +1,18 @@
 name: Pull Request Author Assignment
 
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - reopened
+      - synchronize
+
+permissions:
+  pull-requests: write
 
 jobs:
   assign-author:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-26.04
-    permissions:
-      pull-requests: write
     steps:
       - uses: toshimaru/auto-author-assign@415448809ea5ba0e171b251632720b009df3d8d6 # v3.1.1
